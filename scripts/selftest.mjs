@@ -341,8 +341,8 @@ async function main() {
   const say = (ev) => (ev ? `button ${ev.b} at ${ev.x.toFixed(3)},${ev.y.toFixed(3)}` : 'nothing');
   check('phone, touch: a tap clicks under the finger', !!touchTap && touchTap.b === 0 && near(touchTap.x, 0.5) && near(touchTap.y, 0.5), say(touchTap));
   check(
-    'phone, trackpad: a stroke pushes the pointer and a tap clicks where the pointer is',
-    !!ran && ran.trackpad && ran.aimShown && !!lastStroke && !!padTap && padTap.b === 0 && near(padTap.x, lastStroke.x) && near(padTap.y, 0.5) && padTap.x > 0.55,
+    'phone, trackpad: the whole screen takes a stroke, it pushes the pointer and a tap clicks where the pointer is',
+    !!ran && ran.trackpad && ran.aimShown && ran.padEverywhere && !!lastStroke && !!padTap && padTap.b === 0 && near(padTap.x, lastStroke.x) && near(padTap.y, 0.5) && padTap.x > 0.55,
     `${strokes.length} moves, ${say(padTap)}; the finger was at 0.2,0.8`
   );
   check('phone, on-screen buttons: "Right" is a right click at the pointer', !!ran && ran.barShown && !!barRight && barRight.b === 2 && !!padTap && near(barRight.x, padTap.x) && near(barRight.y, padTap.y), say(barRight));

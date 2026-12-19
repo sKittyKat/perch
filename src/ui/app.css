@@ -1997,9 +1997,12 @@ button.acc:hover {
   inset: 0;
 }
 
+/* the whole screen takes the finger, not only the picture: a stroke that starts beside the
+   picture must reach the page instead of being taken by the browser as a scroll */
 .phone-session .stage {
   position: absolute;
   inset: 0;
+  touch-action: none;
 }
 
 .phone-session video {
@@ -2010,11 +2013,11 @@ button.acc:hover {
    with a thin light edge so it shows on a dark picture too */
 .pointer-mark {
   position: absolute;
-  width: 10px;
-  height: 10px;
-  margin: -5px 0 0 -5px;
+  width: 6px;
+  height: 6px;
+  margin: -3px 0 0 -3px;
   border-radius: 50%;
-  background: rgba(28, 43, 45, 0.5);
+  background: rgba(28, 43, 45, 0.55);
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.6);
   pointer-events: none;
 }
@@ -2024,12 +2027,12 @@ button.acc:hover {
   position: absolute;
   left: 0;
   top: 0;
-  width: 6px;
-  height: 6px;
-  margin: -3px 0 0 -3px;
+  width: 4px;
+  height: 4px;
+  margin: -2px 0 0 -2px;
   border-radius: 50%;
   background: var(--ink);
-  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.92), 0 0 4px 1px rgba(11, 17, 18, 0.3);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.92), 0 0 3px 1px rgba(11, 17, 18, 0.28);
   pointer-events: none;
   will-change: transform;
 }
@@ -2527,12 +2530,12 @@ button.acc:active,
 /* the tap a finger leaves on the desk's picture */
 @keyframes tap {
   from {
-    scale: 0.6;
+    scale: 0.7;
     opacity: 1;
   }
 
   to {
-    scale: 1.5;
+    scale: 1.4;
     opacity: 0;
   }
 }

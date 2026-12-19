@@ -11,8 +11,8 @@ the middle.
 
 ### On the PC you want to reach
 
-1. Download `Perch-Setup-1.1.7.exe` (installs for your Windows user) or
-   `Perch-Portable-1.1.7.exe` (runs without installing) from the
+1. Download `Perch-Setup-1.1.8.exe` (installs for your Windows user) or
+   `Perch-Portable-1.1.8.exe` (runs without installing) from the
    [latest release](https://github.com/sKittyKat/perch/releases/latest) and run it.
    If you built Perch yourself, both are in `dist/`.
    The files are not code-signed, so Windows shows "Windows protected your PC" the first
@@ -58,7 +58,7 @@ visitor can only send files to `Downloads\Perch`.
 
 ### From an Android phone
 
-Download `Perch-Android-1.1.7.apk` from the
+Download `Perch-Android-1.1.8.apk` from the
 [latest release](https://github.com/sKittyKat/perch/releases/latest) on the phone, or copy it
 there (USB cable, your cloud drive, a message to yourself), and open it. Android asks once whether the app you opened it with may install
 apps, and may add that it does not recognise the developer; allow both. It needs Android 8 or
@@ -83,7 +83,7 @@ The pointer does not have to follow your finger. Under **Pointer** in Controls:
 | Option | How it works |
 |---|---|
 | Touch | The table above: the pointer goes where the finger is |
-| Trackpad | The screen is a laptop trackpad: dragging pushes the pointer from where it is, a tap clicks where the pointer is, and the speed can be Slow, Normal or Fast |
+| Trackpad | The whole screen is a laptop trackpad, the dark space around the picture included: dragging pushes the pointer from where it is, a tap clicks where the pointer is, and the speed can be Slow, Normal or Fast |
 | Mouse buttons | A row of Left, Middle, Right and Hold buttons. Hold keeps the left button down for dragging |
 | A real mouse | A mouse plugged into or paired with the phone points directly, with its left, right and middle buttons and its wheel |
 

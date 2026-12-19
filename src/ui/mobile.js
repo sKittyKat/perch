@@ -302,8 +302,9 @@ function toast(text) {
 //
 // Two ways to point with a finger, chosen under Controls:
 //   touch     the pointer goes where the finger is
-//   trackpad  the picture is a trackpad: the finger pushes the pointer from wherever it is,
-//             and a tap clicks where the pointer is, not where the finger is
+//   trackpad  the whole screen is a trackpad, the dark space around the picture included:
+//             the finger pushes the pointer from wherever it is, and a tap clicks where the
+//             pointer is, not where the finger is
 // A mouse plugged into the phone, or paired with it, always works like a mouse.
 
 const TAP_MS = 280;

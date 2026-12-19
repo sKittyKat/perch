@@ -3,7 +3,7 @@
 A simple to-do list of everything this project needs, kept up to date as the work goes.
 Statuses: Not Started, In Progress, Completed. The completion time is recorded when a task is marked done.
 
-Updated 2026-12-20 05:09 · 45 completed · 0 in progress · 0 not started
+Updated 2026-12-20 05:23 · 46 completed · 0 in progress · 0 not started
 
 ## To do
 
@@ -89,3 +89,4 @@ Updated 2026-12-20 05:09 · 45 completed · 0 in progress · 0 not started
 | 43 | Smooth motion on every interaction and flowing gradients (1.1.6) | Completed | 2026-12-20 04:32 |
 | 44 | Ask again for the path a session used when the browser has not named it yet | Completed | 2026-12-20 04:32 |
 | 45 | Make the phone's pointer dot and tap mark small and dot-coloured (1.1.7) | Completed | 2026-12-20 05:09 |
+| 46 | Let the whole phone screen work as the trackpad, and make the pointer smaller still (1.1.8) | Completed | 2026-12-20 05:23 |

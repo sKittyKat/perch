@@ -600,6 +600,8 @@ const PHONE_POINTER_TEST = `(async () => {
   out.trackpad = await pick('Trackpad');
   out.aimShown = !document.getElementById('aim').hidden;
   out.barShown = !document.getElementById('mousebar').hidden;
+  // the dark space around the picture takes a stroke too: the browser must leave it to the page
+  out.padEverywhere = getComputedStyle(stage).touchAction === 'none';
   fire(stage, 'pointerdown', at(0.2, 0.8)); // trackpad: a stroke to the right, low on the glass
   for (let i = 1; i <= 10; i++) {
     await wait(16);
