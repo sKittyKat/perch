@@ -11,8 +11,10 @@ the middle.
 
 ### On the PC you want to reach
 
-1. Run `dist/Perch-Setup-1.1.5.exe` (installs for your Windows user) or
-   `dist/Perch-Portable-1.1.5.exe` (runs without installing).
+1. Download `Perch-Setup-1.1.5.exe` (installs for your Windows user) or
+   `Perch-Portable-1.1.5.exe` (runs without installing) from the
+   [latest release](https://github.com/sKittyKat/perch/releases/latest) and run it.
+   If you built Perch yourself, both are in `dist/`.
    The files are not code-signed, so Windows shows "Windows protected your PC" the first
    time: choose **More info**, then **Run anyway**.
 2. Perch opens on **Desks**. The large number on the right is this PC's Desk ID, and the
@@ -56,8 +58,9 @@ visitor can only send files to `Downloads\Perch`.
 
 ### From an Android phone
 
-Copy `dist/Perch-Android-1.1.5.apk` to the phone (USB cable, your cloud drive, a message to
-yourself) and open it there. Android asks once whether the app you opened it with may install
+Download `Perch-Android-1.1.5.apk` from the
+[latest release](https://github.com/sKittyKat/perch/releases/latest) on the phone, or copy it
+there (USB cable, your cloud drive, a message to yourself), and open it. Android asks once whether the app you opened it with may install
 apps, and may add that it does not recognise the developer; allow both. It needs Android 8 or
 newer and asks for no permissions beyond network access. Then enter the same ID and password.
 If the file is not there yet, see [Build it yourself](#build-it-yourself).
