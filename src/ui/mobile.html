@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no, interactive-widget=resizes-content">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; media-src 'self' blob: mediastream:; connect-src ws: wss:; worker-src blob:">
+  <meta name="theme-color" content="#e9eeed">
+  <title>Perch</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body class="phone">
+  <main class="phone-home" id="home">
+    <header class="phone-top">
+      <span class="chip"><img src="mark.svg" alt="" width="28" height="19"></span>
+      <span class="brand">Perch</span>
+      <button class="chip" type="button" id="serversBtn" aria-label="Meeting servers"><i data-icon="server"></i></button>
+    </header>
+
+    <section class="feature" id="feature" aria-label="Reach your desk">
+      <i data-icon="monitor"></i>
+      <div class="feature-text wraps" id="featureText">
+        <b id="featureTitle">Reach your desk</b>
+        <span id="featureSub">Open Perch on the PC, then enter the ID and password it shows</span>
+      </div>
+      <button class="btn" type="button" id="featureOpen" hidden>Open</button>
+    </section>
+
+    <form class="connect" id="connectForm" aria-label="Reach a desk" novalidate>
+      <div class="route">
+        <span class="pill route-from">This phone</span>
+        <span class="chip" aria-hidden="true"><i data-icon="chevron-right"></i></span>
+        <label class="pill pill-input route-to">
+          <span class="sr">Desk ID to reach</span>
+          <input id="toId" type="text" inputmode="numeric" autocomplete="off" placeholder="Desk ID" maxlength="13">
+        </label>
+      </div>
+      <div class="pill pill-input pill-tall">
+        <i data-icon="key"></i>
+        <label class="sr" for="toPw">Password of that desk</label>
+        <input id="toPw" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Password">
+        <button class="chip chip-bare" type="button" id="showPw" aria-label="Show the password" aria-pressed="false"><i data-icon="eye"></i></button>
+        <button class="btn btn-act" type="submit">Connect</button>
+      </div>
+      <label class="check"><input type="checkbox" id="remember">Remember it on this phone</label>
+      <p class="error" id="connectError" role="alert"></p>
+    </form>
+
+    <section class="acc">
+      <button class="acc-head" type="button" id="recentsHead" aria-expanded="true" aria-controls="recentsBody">
+        <i data-icon="clock"></i>
+        <span class="acc-title"><b>Recent desks</b><span id="recentsCount"></span></span>
+        <i data-icon="minus" class="when-open"></i><i data-icon="plus" class="when-shut"></i>
+      </button>
+      <div class="acc-body" id="recentsBody">
+        <ul class="tiles" id="recents"></ul>
+        <p class="note" id="noRecents">Desks you connect to are listed here</p>
+      </div>
+    </section>
+
+    <section class="acc">
+      <button class="acc-head" type="button" id="serversHead" aria-expanded="false" aria-controls="serversBody">
+        <i data-icon="server"></i>
+        <span class="acc-title"><b>Meeting servers</b><span id="net"></span></span>
+        <i data-icon="minus" class="when-open"></i><i data-icon="plus" class="when-shut"></i>
+      </button>
+      <div class="acc-body" id="serversBody" hidden>
+        <p class="note">Only if the PC uses its own servers in Settings: list the same addresses here, one per line. Empty uses the built-in ones.</p>
+        <textarea id="brokersInput" rows="3" spellcheck="false" autocapitalize="off" aria-label="Meeting servers"></textarea>
+      </div>
+    </section>
+  </main>
+
+  <section class="phone-session" id="session" hidden>
+    <div class="stage" id="stage">
+      <video id="video" autoplay playsinline muted></video>
+      <div class="pointer-mark" id="mark" hidden></div>
+      <div class="pointer-aim" id="aim" hidden></div>
+      <section class="overlay" id="overlay" aria-live="polite">
+        <div class="overlay-card">
+          <h1 id="overlayTitle">Finding the desk</h1>
+          <p id="overlayText"></p>
+          <div class="row"><button class="btn" id="cancelBtn">Cancel</button></div>
+        </div>
+      </section>
+      <div class="toast" id="toast" role="status" hidden></div>
+    </div>
+
+    <div class="mousebar" id="mousebar" role="group" aria-label="Mouse buttons" hidden></div>
+    <button class="handle" id="handle" hidden>Controls</button>
+    <div class="sheet" id="sheet" role="menu" hidden></div>
+
+    <div class="dock" id="dock" hidden>
+      <div class="dock-row" id="modRow"></div>
+      <div class="dock-row" id="keyRow"></div>
+    </div>
+    <textarea class="ghost-input" id="ghost" rows="1" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Type on the desk"></textarea>
+  </section>
+
+  <script src="mobile.js"></script>
+</body>
+</html>

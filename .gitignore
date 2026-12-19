@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.cache/
+ui-dist/
+*.log
+
+# Screenshots of a live session show whatever is on this PC's screen, so they stay local.
+design/screens/viewer*.png
+design/screens/phone-session.png
+design/screens/phone-controls.png
+design/screens/phone-trackpad.png
+design/screens/phone-pointer-settings.png

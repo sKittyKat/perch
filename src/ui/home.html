@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:">
+  <title>Perch</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body class="home">
+  <header class="top">
+    <span class="chip"><img src="mark.svg" alt="Perch" width="26" height="17"></span>
+    <span class="chip chip-slash" aria-hidden="true">/</span>
+    <div class="menu-wrap">
+      <button class="pill pill-head" id="deskBtn" aria-haspopup="menu" aria-expanded="false">
+        <span>Desk:</span><span class="v" id="deskName"></span><i data-icon="chevron-down"></i>
+      </button>
+      <div class="menu" id="deskMenu" role="menu" hidden></div>
+    </div>
+    <div class="tabs" role="tablist" aria-label="Sections">
+      <button class="tab" role="tab" id="tabDesks" aria-controls="desks" aria-selected="true">Desks</button>
+      <button class="tab" role="tab" id="tabSettings" aria-controls="settings" aria-selected="false">Settings</button>
+    </div>
+  </header>
+
+  <main class="view" id="desks" role="tabpanel" aria-labelledby="tabDesks">
+    <div class="side">
+      <form class="connect" id="connectForm" aria-label="Reach another desk" novalidate>
+        <div class="route">
+          <span class="pill route-from" id="routeFrom" title="This desk"></span>
+          <span class="chip" aria-hidden="true"><i data-icon="chevron-right"></i></span>
+          <label class="pill pill-input route-to">
+            <span class="sr">Desk ID to reach</span>
+            <input id="toId" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="Desk ID" maxlength="13">
+          </label>
+        </div>
+        <div class="pill pill-input pill-tall">
+          <i data-icon="key"></i>
+          <label class="sr" for="toPw">Password of that desk</label>
+          <input id="toPw" type="password" autocomplete="off" spellcheck="false" placeholder="Password">
+          <button class="btn btn-act" type="submit">Connect</button>
+        </div>
+        <label class="check"><input type="checkbox" id="remember">Remember the password on this PC</label>
+        <p class="error" id="connectError" role="alert"></p>
+      </form>
+
+      <section class="acc">
+        <button class="acc-head" type="button" id="recentsHead" aria-expanded="true" aria-controls="recentsBody">
+          <i data-icon="clock"></i>
+          <span class="acc-title"><b>Recent desks</b><span id="recentsCount"></span></span>
+          <i data-icon="minus" class="when-open"></i><i data-icon="plus" class="when-shut"></i>
+        </button>
+        <div class="acc-body" id="recentsBody">
+          <ul class="tiles" id="recents"></ul>
+          <p class="note" id="noRecents">Desks you connect to are listed here</p>
+        </div>
+      </section>
+
+      <nav class="setnav" aria-label="Settings">
+        <button class="acc acc-head" type="button" data-go="setWho">
+          <i data-icon="shield"></i>
+          <span class="acc-title"><b>Who can reach this desk</b><span>4 settings</span></span>
+          <i data-icon="chevron-right"></i>
+        </button>
+        <button class="acc acc-head" type="button" data-go="setCan">
+          <i data-icon="pointer"></i>
+          <span class="acc-title"><b>What a visitor can do</b><span>4 settings</span></span>
+          <i data-icon="chevron-right"></i>
+        </button>
+        <button class="acc acc-head" type="button" data-go="setPc">
+          <i data-icon="monitor"></i>
+          <span class="acc-title"><b>This PC</b><span>4 settings</span></span>
+          <i data-icon="chevron-right"></i>
+        </button>
+        <button class="acc acc-head" type="button" data-go="setNet">
+          <i data-icon="globe"></i>
+          <span class="acc-title"><b>Network</b><span>3 settings</span></span>
+          <i data-icon="chevron-right"></i>
+        </button>
+      </nav>
+    </div>
+
+    <section class="main" aria-label="This desk">
+      <p class="eyebrow">This desk: <strong id="statusWord" data-tone="wait">Starting</strong></p>
+      <div class="hero">
+        <output class="desk-id" id="deskId" aria-label="Desk ID"></output>
+        <div class="hero-tools">
+          <button class="btn btn-small" id="copyId">Copy ID</button>
+          <button class="btn btn-small" id="copyBoth">Copy both</button>
+        </div>
+      </div>
+      <p class="lede" id="statusText"></p>
+
+      <section class="folder">
+        <header class="folder-head"><h2 class="folder-tab">Password</h2></header>
+        <div class="folder-body">
+          <div class="prow" data-tone="teal">
+            <span class="prow-ic"><i data-icon="key"></i></span>
+            <output class="desk-pw" id="deskPw" aria-label="Password"></output>
+            <span class="prow-tools">
+              <button class="link" id="copyPw">Copy password</button>
+              <button class="link" id="newPw">New password</button>
+            </span>
+          </div>
+          <div class="prow" data-tone="grey">
+            <span class="prow-ic"><i data-icon="lock"></i></span>
+            <span class="prow-text"><b>Your own password</b><span id="fixedState"></span></span>
+            <span class="prow-tools"><button class="link" id="fixedGo"></button></span>
+          </div>
+        </div>
+      </section>
+
+      <section class="folder">
+        <header class="folder-head"><h2 class="folder-tab">Connected now</h2></header>
+        <ul class="folder-body" id="visitors"></ul>
+      </section>
+    </section>
+  </main>
+
+  <main class="view" id="settings" role="tabpanel" aria-labelledby="tabSettings" hidden>
+    <nav class="side setnav" aria-label="Settings sections">
+      <button class="acc acc-head" type="button" data-go="setWho">
+        <i data-icon="shield"></i>
+        <span class="acc-title"><b>Who can reach this desk</b><span>4 settings</span></span>
+        <i data-icon="chevron-right"></i>
+      </button>
+      <button class="acc acc-head" type="button" data-go="setCan">
+        <i data-icon="pointer"></i>
+        <span class="acc-title"><b>What a visitor can do</b><span>4 settings</span></span>
+        <i data-icon="chevron-right"></i>
+      </button>
+      <button class="acc acc-head" type="button" data-go="setPc">
+        <i data-icon="monitor"></i>
+        <span class="acc-title"><b>This PC</b><span>4 settings</span></span>
+        <i data-icon="chevron-right"></i>
+      </button>
+      <button class="acc acc-head" type="button" data-go="setNet">
+        <i data-icon="globe"></i>
+        <span class="acc-title"><b>Network</b><span>3 settings</span></span>
+        <i data-icon="chevron-right"></i>
+      </button>
+    </nav>
+
+    <div class="main" id="settingsMain">
+      <p class="eyebrow">Perch: <strong id="about"></strong></p>
+      <h1 class="page-title">Settings</h1>
+      <p class="lede">Changes are saved as you make them</p>
+
+      <section class="folder" id="setWho">
+        <header class="folder-head"><h2 class="folder-tab">Who can reach this desk</h2></header>
+        <div class="folder-body">
+          <div class="setting">
+            <b>Accept connections</b>
+            <span class="note">Off makes this PC unreachable. You can still connect to other desks.</span>
+            <label class="control switch"><input type="checkbox" data-key="hosting"><i></i><em></em></label>
+          </div>
+          <div class="setting">
+            <b>Ask me before each connection</b>
+            <span class="note">Someone at this PC has to click Allow, even with the right password</span>
+            <label class="control switch"><input type="checkbox" data-key="askFirst"><i></i><em></em></label>
+          </div>
+          <div class="setting">
+            <b>New password after each session</b>
+            <span class="note">The password on the Desks tab changes as soon as a visitor leaves</span>
+            <label class="control switch"><input type="checkbox" data-key="rotatePassword"><i></i><em></em></label>
+          </div>
+          <div class="setting stack">
+            <b>Your own password</b>
+            <span class="note" id="fixedNote"></span>
+            <form class="control" id="fixedForm">
+              <input type="password" id="fixedPw" autocomplete="new-password" placeholder="At least 8 characters" aria-label="Your own password">
+              <button class="btn btn-small" type="submit" id="fixedSave">Set password</button>
+              <button class="btn btn-small" type="button" id="fixedRemove" hidden>Remove</button>
+            </form>
+            <span class="error" id="fixedError" role="alert"></span>
+          </div>
+        </div>
+      </section>
+
+      <section class="folder" id="setCan">
+        <header class="folder-head"><h2 class="folder-tab">What a visitor can do</h2></header>
+        <div class="folder-body">
+          <div class="setting">
+            <b>Use the mouse and keyboard</b>
+            <span class="note">Off means visitors can only watch</span>
+            <label class="control switch"><input type="checkbox" data-key="allowControl"><i></i><em></em></label>
+          </div>
+          <div class="setting">
+            <b>Share the clipboard</b>
+            <span class="note">Text copied on one side can be pasted on the other</span>
+            <label class="control switch"><input type="checkbox" data-key="allowClipboard"><i></i><em></em></label>
+          </div>
+          <div class="setting">
+            <b>Files</b>
+            <span class="note">Visitors can send files to <button class="link" id="openFiles">Downloads\Perch</button>. Those who also control this desk can browse its folders and copy, rename and delete files.</span>
+            <label class="control switch"><input type="checkbox" data-key="allowFiles"><i></i><em></em></label>
+          </div>
+          <div class="setting">
+            <b>Hear this desk's sound</b>
+            <span class="note">Whatever plays here is sent along with the picture</span>
+            <label class="control switch"><input type="checkbox" data-key="shareSound"><i></i><em></em></label>
+          </div>
+        </div>
+      </section>
+
+      <section class="folder" id="setPc">
+        <header class="folder-head"><h2 class="folder-tab">This PC</h2></header>
+        <div class="folder-body">
+          <div class="setting stack">
+            <b>Name shown to others</b>
+            <div class="control"><input type="text" id="nameInput" maxlength="40" aria-label="Name shown to others"></div>
+          </div>
+          <div class="setting">
+            <b>Start with Windows</b>
+            <span class="note" id="autostartNote">Perch starts in the tray so this desk is reachable after a restart</span>
+            <label class="control switch"><input type="checkbox" data-key="startWithWindows"><i></i><em></em></label>
+          </div>
+          <div class="setting">
+            <b>Keep this PC awake</b>
+            <span class="note">While it accepts connections the PC does not go to sleep. The screen can still switch off.</span>
+            <label class="control switch"><input type="checkbox" data-key="stayAwake"><i></i><em></em></label>
+          </div>
+          <div class="setting stack">
+            <b>Picture sent from this desk</b>
+            <span class="note">Visitors can change it during a session</span>
+            <div class="control seg" id="qualitySeg" role="group" aria-label="Picture">
+              <button data-q="saver">Data saver</button>
+              <button data-q="balanced">Balanced</button>
+              <button data-q="sharp">Sharpest</button>
+              <button data-q="fast">Fastest</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="folder" id="setNet">
+        <header class="folder-head"><h2 class="folder-tab">Network</h2></header>
+        <div class="folder-body">
+          <div class="setting stack">
+            <b>Meeting servers</b>
+            <span class="note">Two desks find each other through free public MQTT servers, which only ever see encrypted messages. To use your own, list one address per line on every device. Empty uses the built-in ones.</span>
+            <div class="control"><textarea id="brokersInput" rows="3" spellcheck="false" aria-label="Meeting servers"></textarea></div>
+          </div>
+          <div class="setting stack">
+            <b>Relay server</b>
+            <span class="note">Only needed when two networks refuse a direct connection. Enter a TURN server here on the desk being reached; visitors pick it up automatically. Several addresses can go in the first box, separated by spaces.</span>
+            <div class="control">
+              <input type="text" id="turnUrl" placeholder="turn:host:3478" spellcheck="false" aria-label="Relay address">
+              <input type="text" id="turnUser" placeholder="User" spellcheck="false" aria-label="Relay user">
+              <input type="password" id="turnPass" placeholder="Password" autocomplete="off" aria-label="Relay password">
+              <button class="btn btn-small" type="button" id="turnTest">Test</button>
+            </div>
+            <span class="note" id="turnState" role="status"></span>
+          </div>
+          <div class="setting stack">
+            <b>Connection log</b>
+            <span class="note">Every attempt to reach this desk, with the path it took or the reason none was found. Kept on this PC only.</span>
+            <div class="control"><button class="btn btn-small" type="button" id="openLog">Open the log</button></div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script src="home.js"></script>
+</body>
+</html>

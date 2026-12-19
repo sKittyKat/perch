@@ -1,0 +1,9 @@
+.gradle/
+build/
+app/build/
+local.properties
+# the signing key and its password stay on this PC
+keystore.properties
+*.jks
+# the phone page is copied in by "npm run build:ui"
+app/src/main/assets/www/

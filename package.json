@@ -1,0 +1,66 @@
+{
+  "name": "perch",
+  "productName": "Perch",
+  "version": "1.1.5",
+  "description": "Free remote desktop. Reach your own PC from anywhere with an ID and a password.",
+  "author": "Perch",
+  "license": "MIT",
+  "private": true,
+  "main": "src/main/main.js",
+  "scripts": {
+    "start": "npm run build:ui && electron .",
+    "build:ui": "node scripts/build-ui.mjs",
+    "test": "node --test test/",
+    "selftest": "npm run build:ui && node scripts/selftest.mjs",
+    "dist": "npm run build:ui && electron-builder --win nsis portable --x64",
+    "dist:dir": "npm run build:ui && electron-builder --win dir --x64",
+    "build:android": "npm run build:ui && node scripts/build-android.mjs"
+  },
+  "dependencies": {
+    "@noble/ciphers": "^1.3.0",
+    "@noble/curves": "^1.9.7",
+    "@noble/hashes": "^1.8.2",
+    "koffi": "^2.11.0",
+    "mqtt": "^5.10.0"
+  },
+  "devDependencies": {
+    "@fontsource-variable/lexend": "^5.3.1",
+    "aedes": "^0.51.3",
+    "electron": "^39.0.0",
+    "electron-builder": "^26.0.12",
+    "esbuild": "^0.28.2"
+  },
+  "build": {
+    "appId": "app.perch.desktop",
+    "productName": "Perch",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/main/**/*",
+      "src/shared/**/*",
+      "src/preload.js",
+      "ui-dist/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "asarUnpack": [
+      "node_modules/koffi/**/*"
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "artifactName": "Perch-${version}-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "artifactName": "Perch-Setup-${version}.${ext}",
+      "shortcutName": "Perch",
+      "runAfterFinish": true
+    },
+    "portable": {
+      "artifactName": "Perch-Portable-${version}.${ext}"
+    }
+  }
+}

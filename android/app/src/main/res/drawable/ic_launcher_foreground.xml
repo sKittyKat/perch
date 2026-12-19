@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Perch mark, drawn on the 219 x 145.74 grid of design/logo/mark.svg and scaled into
+     the safe zone of an adaptive icon. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:scaleX="0.25"
+        android:scaleY="0.25"
+        android:translateX="54"
+        android:translateY="54">
+        <group
+            android:translateX="-109.5"
+            android:translateY="-72.87">
+            <path
+                android:strokeColor="#000000"
+                android:strokeWidth="23"
+                android:strokeLineCap="round"
+                android:pathData="M182.51,65.32 c-1.87,39.89 -35.72,70.71 -75.61,68.84 c-39.89,-1.87 -70.71,-35.72 -68.84,-75.61" />
+            <path
+                android:strokeColor="#28C6BA"
+                android:strokeWidth="23"
+                android:strokeLineCap="round"
+                android:pathData="M11.5,11.94 h4.1 c35.51,0 67.57,21.24 81.43,53.92 l12.26,28.9 c0.34,0.82 1.49,0.85 1.88,0.06 l17.22,-34.42 c14.98,-29.97 45.61,-48.9 79.11,-48.9" />
+        </group>
+    </group>
+</vector>

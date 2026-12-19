@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; media-src 'self' blob: mediastream:; connect-src ws: wss:; worker-src blob:">
+  <title>Perch</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body class="viewer">
+  <header class="vbar" id="bar">
+    <div class="vbar-title">
+      <span class="chip"><img src="mark.svg" alt="" width="18" height="12"></span>
+      <span id="deskName">Desk</span>
+      <span class="state" id="state"></span>
+    </div>
+    <nav class="vbar-tools" id="tools" aria-label="Session tools" hidden>
+      <div class="menu-wrap">
+        <button class="tool" id="displayBtn" aria-haspopup="menu" aria-expanded="false">Screen</button>
+        <div class="menu" id="displayMenu" role="menu" hidden></div>
+      </div>
+      <div class="menu-wrap">
+        <button class="tool" id="qualityBtn" aria-haspopup="menu" aria-expanded="false">Picture</button>
+        <div class="menu" id="qualityMenu" role="menu" hidden></div>
+      </div>
+      <div class="menu-wrap">
+        <button class="tool" id="keysBtn" aria-haspopup="menu" aria-expanded="false">Keys</button>
+        <div class="menu" id="keysMenu" role="menu" hidden></div>
+      </div>
+      <button class="tool" id="fileBtn" aria-pressed="false">Files</button>
+      <button class="tool" id="soundBtn" aria-pressed="false">Sound off</button>
+      <button class="tool" id="fullBtn" title="Ctrl+Alt+Shift+F">Full screen</button>
+      <button class="tool tool-end" id="endBtn">Disconnect</button>
+    </nav>
+    <div class="vbar-stats" id="stats" aria-live="off"></div>
+  </header>
+
+  <main class="stage" id="stage">
+    <video id="video" autoplay playsinline muted></video>
+
+    <section class="overlay" id="overlay" aria-live="polite">
+      <div class="overlay-card">
+        <h1 id="overlayTitle">Finding the desk</h1>
+        <p id="overlayText"></p>
+        <form id="retryForm" hidden>
+          <label for="retryPassword">Password</label>
+          <input id="retryPassword" type="password" autocomplete="off" spellcheck="false">
+          <div class="row">
+            <button type="submit" class="btn btn-act" id="retryBtn">Try again</button>
+            <button type="button" class="btn" id="closeBtn">Close</button>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <section class="files" id="files" aria-label="Files" hidden>
+      <header class="files-head">
+        <h2>Files</h2>
+        <p>Double-click a file to copy it to the folder open on the other side, or drag it across</p>
+        <button class="tool" id="filesClose" type="button">Back to the screen</button>
+      </header>
+      <div class="panes">
+        <div class="pane" id="paneLocal"></div>
+        <div class="pane" id="paneRemote"></div>
+      </div>
+      <div class="xfers" id="xfers" aria-label="Copies" hidden></div>
+    </section>
+
+    <div class="toast" id="toast" role="status" hidden></div>
+    <div class="drop" id="drop" hidden><p>Drop to send to the desk</p></div>
+  </main>
+
+  <input type="file" id="filePick" multiple hidden>
+  <script src="session.js"></script>
+</body>
+</html>
