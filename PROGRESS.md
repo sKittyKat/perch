@@ -3,7 +3,7 @@
 A simple to-do list of everything this project needs, kept up to date as the work goes.
 Statuses: Not Started, In Progress, Completed. The completion time is recorded when a task is marked done.
 
-Updated 2026-12-20 03:50 · 41 completed · 0 in progress · 0 not started
+Updated 2026-12-20 03:55 · 42 completed · 0 in progress · 0 not started
 
 ## To do
 
@@ -85,3 +85,4 @@ Updated 2026-12-20 03:50 · 41 completed · 0 in progress · 0 not started
 | 39 | Make sessions work when the phone is on mobile data | Completed | 2026-12-20 03:50 |
 | 40 | Get past a carrier that blocks whoever writes to it first (the desk's own door) | Completed | 2026-12-20 02:46 |
 | 41 | Keep the door when Windows Firewall blocks the start-up check (one-socket door, failed measurement never kept) | Completed | 2026-12-20 03:31 |
+| 42 | Publish the project on GitHub (public, sKittyKat/perch) | Completed | 2026-12-20 03:55 |
