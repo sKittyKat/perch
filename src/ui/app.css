@@ -37,6 +37,17 @@
   --font: 'Segoe UI Variable Text', 'Segoe UI', Roboto, system-ui, sans-serif;
   --display: 'Lexend', var(--font);
   --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --spring: cubic-bezier(0.34, 1.45, 0.64, 1);
+  --fast: 140ms;
+  --mid: 220ms;
+  --slow: 360ms;
+  --teal-a: rgba(47, 143, 139, 0.24);
+  --teal-b: rgba(47, 143, 139, 0.07);
+  --coral-a: rgba(240, 118, 74, 0.28);
+  --coral-b: rgba(240, 118, 74, 0.08);
+  --grey-a: rgba(28, 43, 45, 0.085);
+  --grey-b: rgba(28, 43, 45, 0.03);
 }
 
 * {
@@ -153,7 +164,7 @@ button.chip {
 }
 
 button.chip:hover {
-  background: #fff;
+  background-color: #fff;
 }
 
 .chip-slash {
@@ -224,15 +235,10 @@ button.chip-bare:hover {
   color: var(--ink);
   white-space: nowrap;
   cursor: pointer;
-  transition: transform 90ms var(--ease);
 }
 
 .btn:hover {
-  background: #fff;
-}
-
-.btn:active {
-  transform: translateY(1px);
+  background-color: #fff;
 }
 
 .btn:disabled {
@@ -354,7 +360,7 @@ textarea {
 }
 
 /* the tick: two sides of a small rotated box */
-.check input:checked::after {
+.check input::after {
   content: '';
   position: absolute;
   left: 7px;
@@ -363,7 +369,8 @@ textarea {
   height: 11px;
   border: solid #fff;
   border-width: 0 2px 2px 0;
-  transform: rotate(45deg);
+  transform: rotate(45deg) scale(0);
+  opacity: 0;
 }
 
 .row {
@@ -450,12 +457,13 @@ textarea {
 
 .menu-item:hover,
 .menu-item:focus-visible {
-  background: rgba(28, 43, 45, 0.07);
+  background-color: rgba(28, 43, 45, 0.07);
   outline: 0;
 }
 
 .menu-item[aria-checked='true'] {
-  background: var(--row-teal);
+  --row-a: var(--teal-a);
+  --row-b: var(--teal-b);
   font-weight: 500;
 }
 
@@ -489,7 +497,7 @@ textarea {
 
 .pill-head:hover,
 .pill-head[aria-expanded='true'] {
-  background: #fff;
+  background-color: #fff;
 }
 
 .pill-head .v {
@@ -528,7 +536,7 @@ textarea {
 }
 
 .tab[aria-selected='true'] {
-  background: var(--glass);
+  background-color: rgba(255, 255, 255, 0.62);
   box-shadow: var(--edge), var(--lift);
   color: var(--ink);
 }
@@ -658,7 +666,7 @@ button.acc {
 }
 
 button.acc:hover {
-  background: #fff;
+  background-color: #fff;
 }
 
 .tiles {
@@ -688,11 +696,17 @@ button.acc:hover {
 }
 
 .tile-teal::before {
-  background: radial-gradient(90% 62% at 50% 0%, #c4efe9 0%, rgba(196, 239, 233, 0) 72%), linear-gradient(180deg, #5cc9bf 0%, #23908a 42%, #177570 72%, #146a65 100%);
+  background:
+    radial-gradient(90% 62% at var(--flow-x) var(--flow-y), #c4efe9 0%, rgba(196, 239, 233, 0) 72%),
+    radial-gradient(80% 70% at calc(100% - var(--flow-x)) calc(44% - var(--flow-y)), rgba(92, 201, 191, 0.6) 0%, rgba(92, 201, 191, 0) 70%),
+    linear-gradient(var(--flow-tilt), #5cc9bf 0%, #23908a 42%, #177570 72%, #146a65 100%);
 }
 
 .tile-coral::before {
-  background: radial-gradient(90% 62% at 50% 0%, #ffd9c9 0%, rgba(255, 217, 201, 0) 72%), linear-gradient(180deg, #ffa684 0%, #e8622f 42%, #c8461e 72%, #b93d18 100%);
+  background:
+    radial-gradient(90% 62% at var(--flow-x) var(--flow-y), #ffd9c9 0%, rgba(255, 217, 201, 0) 72%),
+    radial-gradient(80% 70% at calc(100% - var(--flow-x)) calc(44% - var(--flow-y)), rgba(255, 166, 132, 0.6) 0%, rgba(255, 166, 132, 0) 70%),
+    linear-gradient(var(--flow-tilt), #ffa684 0%, #e8622f 42%, #c8461e 72%, #b93d18 100%);
 }
 
 .tile-open {
@@ -774,7 +788,7 @@ button.acc:hover {
 }
 
 .tile-new:hover .chip {
-  background: #fff;
+  background-color: #fff;
 }
 
 .tile-new:focus-visible {
@@ -896,16 +910,19 @@ button.acc:hover {
   min-height: 44px;
   padding: 6px 8px 6px 10px;
   border-radius: 22px;
-  background: var(--row-grey);
+  --row-a: var(--grey-a);
+  --row-b: var(--grey-b);
 }
 
 .prow[data-tone='teal'] {
-  background: var(--row-teal);
+  --row-a: var(--teal-a);
+  --row-b: var(--teal-b);
   color: var(--ink);
 }
 
 .prow[data-tone='coral'] {
-  background: var(--row-coral);
+  --row-a: var(--coral-a);
+  --row-b: var(--coral-b);
   color: var(--ink);
 }
 
@@ -988,11 +1005,13 @@ button.acc:hover {
   align-items: center;
   padding: 10px 12px 10px 18px;
   border-radius: 22px;
-  background: var(--row-grey);
+  --row-a: var(--grey-a);
+  --row-b: var(--grey-b);
 }
 
 .setting:has(.switch input:checked) {
-  background: var(--row-teal);
+  --row-a: var(--teal-a);
+  --row-b: var(--teal-b);
 }
 
 .setting b {
@@ -1200,7 +1219,7 @@ button.acc:hover {
 .tool:hover,
 .tool[aria-expanded='true'],
 .tool[aria-pressed='true'] {
-  background: #fff;
+  background-color: #fff;
   box-shadow: var(--edge), var(--lift);
 }
 
@@ -1212,7 +1231,7 @@ button.acc:hover {
 }
 
 .tool-end:hover {
-  background: #fde4de;
+  background-color: #fde4de;
   color: var(--bad);
 }
 
@@ -1495,7 +1514,7 @@ button.acc:hover {
 }
 
 .pane.dropping .pane-body {
-  background: #d9eeeb;
+  box-shadow: inset 0 0 0 2000px rgba(47, 143, 139, 0.16);
 }
 
 .fhead,
@@ -1563,11 +1582,13 @@ button.acc:hover {
 }
 
 .frow:hover {
-  background: var(--row-grey);
+  --row-a: var(--grey-a);
+  --row-b: var(--grey-b);
 }
 
 .frow[aria-selected='true'] {
-  background: var(--row-teal);
+  --row-a: var(--teal-a);
+  --row-b: var(--teal-b);
 }
 
 .pane-list:focus-visible .frow.at {
@@ -1627,7 +1648,8 @@ button.acc:hover {
   margin: 0 8px;
   padding: 8px 8px 8px 16px;
   border-radius: 24px;
-  background: var(--row-teal);
+  --row-a: var(--teal-a);
+  --row-b: var(--teal-b);
 }
 
 .pane-form label {
@@ -1928,7 +1950,7 @@ button.acc:hover {
   border-radius: 8px;
 }
 
-.phone .check input:checked::after {
+.phone .check input::after {
   left: 9px;
   top: 4px;
 }
@@ -1984,13 +2006,16 @@ button.acc:hover {
   cursor: default;
 }
 
+/* the mark a tap leaves on the desk's picture: small, in the colour of the dots on the ground,
+   with a thin light edge so it shows on a dark picture too */
 .pointer-mark {
   position: absolute;
-  width: 24px;
-  height: 24px;
-  margin: -12px 0 0 -12px;
+  width: 10px;
+  height: 10px;
+  margin: -5px 0 0 -5px;
   border-radius: 50%;
-  background: rgba(240, 118, 74, 0.55);
+  background: rgba(28, 43, 45, 0.5);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.6);
   pointer-events: none;
 }
 
@@ -1999,12 +2024,12 @@ button.acc:hover {
   position: absolute;
   left: 0;
   top: 0;
-  width: 12px;
-  height: 12px;
-  margin: -6px 0 0 -6px;
+  width: 6px;
+  height: 6px;
+  margin: -3px 0 0 -3px;
   border-radius: 50%;
-  background: var(--coral);
-  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.9), 0 1px 6px 3px rgba(11, 17, 18, 0.35);
+  background: var(--ink);
+  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.92), 0 0 4px 1px rgba(11, 17, 18, 0.3);
   pointer-events: none;
   will-change: transform;
 }
@@ -2149,8 +2174,548 @@ button.acc:hover {
   font-size: 15px;
 }
 
+/* ---- motion ---------------------------------------------------------------------------
+   Every control answers the pointer with a short change of colour or surface and a small
+   press. What opens arrives from where it was opened and leaves the same way. The coloured
+   surfaces drift slowly, like light on water. One curve for feedback, one for arrivals, three
+   lengths. People who ask their system for less motion get none of it, and the drifting
+   stops while somebody is connected to this desk, so the screen they are watching stays
+   still and costs nothing to send. */
+
+@property --row-a {
+  syntax: '<color>';
+  inherits: false;
+  initial-value: transparent;
+}
+
+@property --row-b {
+  syntax: '<color>';
+  inherits: false;
+  initial-value: transparent;
+}
+
+@property --flow-x {
+  syntax: '<percentage>';
+  inherits: false;
+  initial-value: 50%;
+}
+
+@property --flow-y {
+  syntax: '<percentage>';
+  inherits: false;
+  initial-value: 0%;
+}
+
+@property --flow-tilt {
+  syntax: '<angle>';
+  inherits: false;
+  initial-value: 180deg;
+}
+
+:root {
+  interpolate-size: allow-keywords;
+}
+
+/* something on its way out no longer takes clicks */
+[hidden] {
+  pointer-events: none;
+}
+
+.side,
+.main {
+  scroll-behavior: smooth;
+}
+
+.prow,
+.setting,
+.frow,
+.menu-item,
+.pane-form {
+  background-image: linear-gradient(90deg, var(--row-a), var(--row-b));
+}
+
+/* feedback: colour, surface and a small press */
+button,
+.btn,
+.chip,
+.pill,
+.link,
+.acc,
+.tile,
+.prow,
+.setting,
+.frow,
+.pane-form,
+.pane-body,
+.ficon,
+.check input,
+input[type='text'],
+input[type='password'],
+textarea {
+  transition:
+    background-color var(--mid) var(--ease),
+    color var(--mid) var(--ease),
+    box-shadow var(--mid) var(--ease),
+    opacity var(--mid) var(--ease),
+    stroke var(--mid) var(--ease),
+    scale var(--fast) var(--ease),
+    translate var(--mid) var(--ease-out),
+    --row-a var(--mid) var(--ease),
+    --row-b var(--mid) var(--ease);
+}
+
+/* a long list answers the arrow keys at once */
+.frow {
+  transition-duration: 110ms;
+}
+
+.btn:active,
+button.chip:active,
+button.acc:active,
+.tab:active,
+.tool:active,
+.link:active,
+.key:active,
+.toast-act:active,
+.seg button:active {
+  scale: 0.97;
+}
+
+.tile-x:active {
+  scale: 0.88;
+}
+
+.tile:has(.tile-open:active, .tile-new:active) {
+  scale: 0.97;
+}
+
+.btn:disabled,
+.tool:disabled {
+  scale: none;
+}
+
+.acc-head:hover {
+  background-color: rgba(255, 255, 255, 0.55);
+}
+
+@media (hover: hover) {
+  .tile:hover {
+    translate: 0 -2px;
+    box-shadow: inset 0 1px 0 #fff, inset 0 0 0 1px rgba(255, 255, 255, 0.7), 0 12px 20px -12px rgba(23, 48, 51, 0.42);
+  }
+
+  .btn-act:hover {
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2), 0 12px 20px -8px rgba(28, 43, 45, 0.62);
+  }
+}
+
+.switch i {
+  transition: background-color var(--mid) var(--ease), box-shadow var(--mid) var(--ease);
+}
+
+.switch i::after {
+  transition: transform 280ms var(--spring), width var(--fast) var(--ease);
+}
+
+/* held down, the knob stretches towards where it is going */
+.switch:active i::after {
+  width: 22px;
+}
+
+.switch:active input:checked + i::after {
+  transform: translateX(16px);
+}
+
+.check input::after {
+  transition: transform 240ms var(--spring), opacity var(--fast) var(--ease);
+}
+
+.check input:checked::after {
+  transform: rotate(45deg) scale(1);
+  opacity: 1;
+}
+
+@keyframes ring {
+  from {
+    outline-color: transparent;
+  }
+}
+
+:focus-visible {
+  animation: ring var(--mid) var(--ease);
+}
+
+/* what opens over the page: it fades and moves in, and goes back the way it came */
+.menu,
+.sheet,
+.dock,
+.toast,
+.files,
+.handle,
+.mousebar {
+  transition:
+    opacity var(--mid) var(--ease),
+    transform var(--mid) var(--ease-out),
+    scale var(--fast) var(--ease),
+    display var(--mid) allow-discrete;
+}
+
+.overlay,
+.drop,
+.phone-session {
+  transition: opacity var(--slow) var(--ease), display var(--slow) allow-discrete;
+}
+
+.overlay-card {
+  transition: opacity var(--mid) var(--ease), transform var(--slow) var(--ease-out);
+}
+
+/* a group opens to the height of what is in it */
+.acc-body {
+  overflow: clip;
+  overflow-clip-margin: 12px;
+  transition:
+    height var(--slow) var(--ease-out),
+    padding var(--slow) var(--ease-out),
+    opacity var(--mid) var(--ease),
+    display var(--slow) allow-discrete;
+}
+
+.menu {
+  transform-origin: 28px 0;
+}
+
+.sheet,
+.dock {
+  transform-origin: 50% 100%;
+}
+
+.menu[hidden] {
+  opacity: 0;
+  transform: translateY(-6px) scale(0.97);
+}
+
+.sheet[hidden],
+.dock[hidden] {
+  opacity: 0;
+  transform: translateY(14px) scale(0.98);
+}
+
+.toast[hidden] {
+  opacity: 0;
+  transform: translate(-50%, 10px);
+}
+
+.files[hidden] {
+  opacity: 0;
+  transform: scale(0.985);
+}
+
+.handle[hidden],
+.mousebar[hidden] {
+  opacity: 0;
+  transform: scale(0.92);
+}
+
+.overlay[hidden],
+.drop[hidden],
+.phone-session[hidden] {
+  opacity: 0;
+}
+
+.overlay[hidden] .overlay-card {
+  opacity: 0;
+  transform: scale(0.97);
+}
+
+.acc-body[hidden] {
+  height: 0;
+  padding-bottom: 0;
+  opacity: 0;
+}
+
+@starting-style {
+  .menu {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.97);
+  }
+
+  .sheet,
+  .dock {
+    opacity: 0;
+    transform: translateY(14px) scale(0.98);
+  }
+
+  .toast {
+    opacity: 0;
+    transform: translate(-50%, 10px);
+  }
+
+  .files {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+
+  .handle,
+  .mousebar {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+
+  .overlay,
+  .drop,
+  .phone-session {
+    opacity: 0;
+  }
+
+  .overlay-card {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+
+  .acc-body {
+    height: 0;
+    padding-bottom: 0;
+    opacity: 0;
+  }
+}
+
+/* what appears in its place on the page rises a little as it comes */
+@keyframes arrive {
+  from {
+    opacity: 0;
+    translate: 0 10px;
+  }
+}
+
+.view > *,
+.phone-home > :not(button),
+.vbar-tools,
+.xfers,
+.pane-form,
+.pane-note,
+.error,
+#retryForm {
+  animation: arrive var(--slow) var(--ease-out) backwards;
+}
+
+.view > :last-child {
+  animation-duration: 460ms;
+  animation-delay: 50ms;
+}
+
+.phone-home > :nth-child(2) {
+  animation-delay: 40ms;
+}
+
+.phone-home > :nth-child(3) {
+  animation-delay: 80ms;
+}
+
+.phone-home > :nth-child(4) {
+  animation-delay: 120ms;
+}
+
+.phone-home > :nth-child(5) {
+  animation-delay: 160ms;
+}
+
+.phone-home > :nth-child(n + 6) {
+  animation-delay: 200ms;
+}
+
+/* the tap a finger leaves on the desk's picture */
+@keyframes tap {
+  from {
+    scale: 0.6;
+    opacity: 1;
+  }
+
+  to {
+    scale: 1.5;
+    opacity: 0;
+  }
+}
+
+.pointer-mark {
+  animation: tap 650ms var(--ease-out) both;
+}
+
+/* colour that flows: three slow swings of different lengths, so the light never quite
+   repeats itself */
+@keyframes flow-x {
+  from {
+    --flow-x: 14%;
+  }
+
+  to {
+    --flow-x: 86%;
+  }
+}
+
+@keyframes flow-y {
+  from {
+    --flow-y: 0%;
+  }
+
+  to {
+    --flow-y: 22%;
+  }
+}
+
+@keyframes flow-tilt {
+  from {
+    --flow-tilt: 169deg;
+  }
+
+  to {
+    --flow-tilt: 191deg;
+  }
+}
+
+.tile-teal::before,
+.tile-coral::before {
+  animation:
+    flow-x 11s ease-in-out infinite alternate,
+    flow-y 7s ease-in-out infinite alternate,
+    flow-tilt 17s ease-in-out infinite alternate;
+}
+
+.tile-coral::before {
+  animation-duration: 13s, 8s, 19s;
+}
+
+.tile:nth-child(3n + 2)::before {
+  animation-delay: -4s, -2.5s, -9s;
+}
+
+.tile:nth-child(3n)::before {
+  animation-delay: -8s, -5s, -3s;
+}
+
+@keyframes glint-x {
+  from {
+    --flow-x: 96%;
+  }
+
+  to {
+    --flow-x: 110%;
+  }
+}
+
+@keyframes glint-y {
+  from {
+    --flow-y: 0%;
+  }
+
+  to {
+    --flow-y: 40%;
+  }
+}
+
+@keyframes sway {
+  from {
+    --flow-tilt: 92deg;
+  }
+
+  to {
+    --flow-tilt: 112deg;
+  }
+}
+
+/* the phone's card for the last desk: the bright corner breathes, a darker swell crosses
+   under the words, which keep their contrast */
+.phone .feature {
+  --flow-x: 100%;
+  --flow-y: 0%;
+  --flow-tilt: 100deg;
+  background:
+    radial-gradient(70% 150% at var(--flow-x) var(--flow-y), rgba(140, 222, 212, 0.75) 0%, rgba(140, 222, 212, 0) 70%),
+    radial-gradient(62% 140% at calc(520% - var(--flow-x) * 5) calc(100% - var(--flow-y) * 2), rgba(56, 158, 152, 0.35) 0%, rgba(56, 158, 152, 0) 70%),
+    linear-gradient(var(--flow-tilt), #135f5b 0%, #176f6b 45%, #1f7d78 100%);
+  animation:
+    glint-x 12s ease-in-out infinite alternate,
+    glint-y 8s ease-in-out infinite alternate,
+    sway 15s ease-in-out infinite alternate,
+    arrive var(--slow) var(--ease-out) 40ms backwards;
+}
+
+/* soft light behind the glass, moved by the compositor alone */
+@keyframes drift {
+  from {
+    transform: translate3d(-5%, -3%, 0) rotate(-4deg);
+  }
+
+  to {
+    transform: translate3d(6%, 5%, 0) rotate(7deg) scale(1.1);
+  }
+}
+
+.home::before,
+.phone::before {
+  content: '';
+  position: fixed;
+  inset: -20%;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(36% 32% at 30% 28%, rgba(255, 255, 255, 0.6), rgba(255, 255, 255, 0) 70%),
+    radial-gradient(34% 30% at 72% 62%, rgba(47, 143, 139, 0.11), rgba(47, 143, 139, 0) 70%),
+    radial-gradient(30% 28% at 26% 80%, rgba(240, 118, 74, 0.07), rgba(240, 118, 74, 0) 70%);
+  animation: drift 46s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+/* still while a visitor is watching this screen, and behind a session on the phone */
+.calm::before,
+.calm .tile::before,
+.phone:has(.phone-session:not([hidden]))::before {
+  animation-play-state: paused;
+}
+
+/* a copy in progress streams along its bar */
+@keyframes stream {
+  from {
+    background-position: 100% 0;
+  }
+
+  to {
+    background-position: -100% 0;
+  }
+}
+
+.xbar.live i {
+  background: linear-gradient(90deg, var(--teal-deep), #58c4ba, var(--teal-deep)) 0 0 / 200% 100%;
+  animation: stream 1600ms linear infinite;
+}
+
+/* the notice on a desk being watched moves once, when it appears, and then keeps still */
+@keyframes sheen {
+  to {
+    transform: translateX(100%);
+  }
+}
+
+.notice-pill {
+  position: relative;
+  overflow: hidden;
+}
+
+.notice-pill::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(100deg, rgba(255, 255, 255, 0) 30%, rgba(255, 255, 255, 0.3) 50%, rgba(255, 255, 255, 0) 70%);
+  transform: translateX(-100%);
+  animation: sheen 1100ms var(--ease-out) 250ms both;
+  pointer-events: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  * {
+  *,
+  *::before,
+  *::after {
     transition-duration: 0ms !important;
+    animation: none !important;
   }
 }

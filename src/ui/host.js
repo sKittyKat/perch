@@ -256,8 +256,26 @@ async function addRemote(s, c) {
   s.detours.remote(c, parsed);
 }
 
-// Which pair of addresses the session ended up using.
+// Which pair of addresses the session ended up using. Right after the connection comes up the
+// browser has not always named the pair it chose, so it is asked a few times before giving up.
 async function pathOf(pc, s) {
+  let why = '';
+  for (let turn = 0; turn < 6; turn++) {
+    if (turn) await new Promise((done) => setTimeout(done, 120 * turn));
+    try {
+      const path = await pathNow(pc, s);
+      if (path) return path;
+      why = 'no pair chosen yet';
+    } catch (e) {
+      why = String((e && e.message) || e).slice(0, 80);
+    }
+    if (pc.connectionState !== 'connected') break;
+  }
+  console.warn('path not known:', why);
+  return '';
+}
+
+async function pathNow(pc, s) {
   const stats = await pc.getStats();
   let pair = null;
   stats.forEach((r) => {

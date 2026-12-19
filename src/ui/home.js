@@ -85,6 +85,8 @@ function renderDesk() {
     row.dataset.tone = v.state === 'asking' ? 'coral' : v.state === 'live' && v.control ? 'teal' : 'grey';
     return row;
   });
+  // the drifting colours hold still while somebody is watching this screen
+  document.body.classList.toggle('calm', rows.length > 0);
   if (!rows.length) {
     const none = el(
       'li',

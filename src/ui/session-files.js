@@ -499,6 +499,11 @@ export function createFiles({ viewer, perch, root, toast, onOpenChange }) {
         stateEl.dataset.tone = job.state === 'done' ? (job.failed ? 'wait' : 'good') : job.state === 'failed' ? 'bad' : '';
         const bar = el('span', { className: 'xbar' }, el('i'));
         bar.firstChild.style.width = Math.round(share * 100) + '%';
+        if (job.state === 'working') {
+          // the list is drawn afresh at every step, so the stream picks up where the clock is
+          bar.classList.add('live');
+          bar.firstChild.style.animationDelay = -(Date.now() % 1600) + 'ms';
+        }
         const row = el('div', { className: 'xfer' }, el('span', { className: 'xname', textContent: job.title }), el('span', { className: 'xdir', textContent: job.dir }), bar, stateEl);
         if (job.state === 'waiting' || job.state === 'working') {
           const cancel = el('button', { className: 'link', type: 'button', textContent: 'Cancel' });

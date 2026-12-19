@@ -349,7 +349,7 @@ class DeskHost extends EventEmitter {
     const clean = (list, max = 12, width = 80) => (Array.isArray(list) ? list.slice(0, max).map((s) => String(s).slice(0, width)) : []);
     const head = `${stamp()}  ${who.name}${who.platform ? ' (' + who.platform + ')' : ''}  `;
     const viaDoor = order === 'door' && /^door /.test(String(used || ''));
-    const first = order === 'door' ? (viaDoor ? "through this desk's own door" : "this desk's own door was open and not needed") : order === 'desk' ? 'this desk wrote first' : 'the visitor wrote first';
+    const first = order === 'door' ? (viaDoor ? "through this desk's own door" : used ? "this desk's own door was open and not needed" : "this desk's own door was open") : order === 'desk' ? 'this desk wrote first' : 'the visitor wrote first';
     if (live) return appendLog(this.logFile, [head + 'connected: ' + (String(used || '').slice(0, 160) || 'path not known') + ', ' + first]);
     const lines = [
       head + (who.reason === 'viewer-left' ? 'the visitor left before a path was found' : 'no path: ' + (ROUTE_LOG[why] || ROUTE_LOG.unknown)),
