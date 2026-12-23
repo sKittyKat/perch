@@ -37,6 +37,7 @@ const DEFAULTS = {
   quality: 'balanced',
   brokers: [],
   turn: { url: '', username: '', credential: '' },
+  relayKey: { id: '', box: '' }, // this desk's Cloudflare TURN key; box is its secret, protected
   recents: [], // { id, name, at, secret? }
   trayHintShown: false,
 };

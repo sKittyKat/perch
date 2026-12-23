@@ -2,7 +2,8 @@
 // The meeting point two desks use to find each other: a few free public MQTT brokers.
 // Every message goes to all of them and duplicates are dropped on arrival, so one broker
 // being down or slow does not matter. Brokers only ever see the handshake of pake.js and
-// encrypted envelopes; screen, input and files never pass through them.
+// encrypted envelopes. Screen, input and files pass through them only when two networks refuse
+// every direct connection, sealed, as lane.js describes.
 
 const mqttModule = require('mqtt');
 // The browser build of mqtt.js exposes its API on `default`; the Node build exposes it directly.
@@ -19,6 +20,7 @@ const DEFAULT_BROKERS = [
 
 const PREFIX = 'perch/v1/';
 const MAX_MESSAGE_BYTES = 96 * 1024;
+const MAX_RAW_BYTES = 128 * 1024;
 
 function knockTopic(deskId) {
   return PREFIX + 'd/' + toHex(sha256(utf8('perch/desk/' + deskId))).slice(0, 32);
@@ -34,6 +36,7 @@ class Transport extends Emitter {
     this.urls = urls && urls.length ? urls : DEFAULT_BROKERS;
     this.clients = [];
     this.topics = new Map(); // topic -> Set of handlers
+    this.raw = new Map(); // topic -> Set of handlers that take sealed bytes and the server they came from
     this.seen = new Set();
     this.seenOrder = [];
     this.started = false;
@@ -47,6 +50,7 @@ class Transport extends Emitter {
     if (this.started) return;
     this.started = true;
     for (const url of this.urls) {
+      const index = this.clients.length;
       let client;
       try {
         client = mqtt.connect(url, {
@@ -64,11 +68,14 @@ class Transport extends Emitter {
       client.on('connect', () => {
         const topics = [...this.topics.keys()];
         if (topics.length) client.subscribe(topics, { qos: 1 });
+        const raw = [...this.raw.keys()];
+        if (raw.length) client.subscribe(raw, { qos: 0 });
         this.emit('status', this.connected);
       });
       client.on('close', () => this.emit('status', this.connected));
       client.on('error', () => {}); // mqtt.js keeps retrying; status reflects the result
-      client.on('message', (topic, payload) => this._receive(topic, payload));
+      client.on('message', (topic, payload) => this._receive(topic, payload, index));
+      client.perchUrl = url;
       this.clients.push(client);
     }
   }
@@ -153,7 +160,64 @@ class Transport extends Emitter {
     return sent;
   }
 
-  _receive(topic, payload) {
+  // ---- sealed bytes on one server at a time (lane.js) -------------------------------------
+
+  // The servers that are connected right now, by their place in the list.
+  rawLines() {
+    const up = [];
+    this.clients.forEach((client, index) => client.connected && up.push(index));
+    return up;
+  }
+
+  lineName(index) {
+    const client = this.clients[index];
+    try {
+      return client ? new URL(client.perchUrl).hostname : '';
+    } catch {
+      return '';
+    }
+  }
+
+  // handler(bytes, index). Returns a function that stops it.
+  subscribeRaw(topic, handler) {
+    let set = this.raw.get(topic);
+    if (!set) {
+      set = new Set();
+      this.raw.set(topic, set);
+      for (const client of this.clients) if (client.connected) client.subscribe(topic, { qos: 0 });
+    }
+    set.add(handler);
+    return () => {
+      const current = this.raw.get(topic);
+      if (!current) return;
+      current.delete(handler);
+      if (current.size) return;
+      this.raw.delete(topic);
+      for (const client of this.clients) if (client.connected) client.unsubscribe(topic);
+    };
+  }
+
+  publishRaw(topic, bytes, index) {
+    const client = this.clients[index];
+    if (!client || !client.connected) return false;
+    client.publish(topic, bytes, { qos: 0 });
+    return true;
+  }
+
+  _receive(topic, payload, index) {
+    const raw = this.raw.get(topic);
+    if (raw) {
+      if (payload.length > MAX_RAW_BYTES) return;
+      const bytes = new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength);
+      for (const handler of [...raw]) {
+        try {
+          handler(bytes, index);
+        } catch (err) {
+          console.error('[perch] lane handler failed:', err);
+        }
+      }
+      return;
+    }
     if (payload.length > MAX_MESSAGE_BYTES) return;
     const handlers = this.topics.get(topic);
     if (!handlers) return;

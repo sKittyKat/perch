@@ -3,7 +3,7 @@
 A simple to-do list of everything this project needs, kept up to date as the work goes.
 Statuses: Not Started, In Progress, Completed. The completion time is recorded when a task is marked done.
 
-Updated 2026-12-20 05:23 · 46 completed · 0 in progress · 0 not started
+Updated 2026-12-23 18:33 · 55 completed · 1 in progress · 1 not started
 
 ## To do
 
@@ -90,3 +90,14 @@ Updated 2026-12-20 05:23 · 46 completed · 0 in progress · 0 not started
 | 44 | Ask again for the path a session used when the browser has not named it yet | Completed | 2026-12-20 04:32 |
 | 45 | Make the phone's pointer dot and tap mark small and dot-coloured (1.1.7) | Completed | 2026-12-20 05:09 |
 | 46 | Let the whole phone screen work as the trackpad, and make the pointer smaller still (1.1.8) | Completed | 2026-12-20 05:23 |
+| 47 | Relay key so any network can reach the desk (1.1.9) | Completed | 2026-12-23 07:14 |
+| 48 | Way through the meeting servers when no direct path opens (1.1.9) | Completed | 2026-12-23 08:03 |
+| 49 | Port sweep: direct path for a visitor whose network hides its port (1.1.9) | Completed | 2026-12-23 08:03 |
+| 50 | Android: many-port opener for the sweep, Fan.java (1.1.9) | Completed | 2026-12-23 08:20 |
+| 51 | Build and self-test 1.1.9 for Windows and Android | Completed | 2026-12-23 08:24 |
+| 52 | Try 1.1.9 from the phone over mobile data (needs the desk and the phone updated) | Not Started |  |
+| 53 | Visitor's app measures its own network, so the sweep is aimed and the log says why (1.1.9) | Completed | 2026-12-23 08:03 |
+| 54 | Start through the meeting servers at once, keep trying direct, move the running session up when a path opens (1.1.9) | Completed | 2026-12-23 08:20 |
+| 55 | Fix: the meeting-server transport stopped listening when any listener was removed | Completed | 2026-12-23 08:20 |
+| 56 | Install 1.1.9 on the desk PC (over 1.1.6) | Completed | 2026-12-23 18:22 |
+| 57 | Publish 1.1.9 on GitHub (push and release) | In Progress |  |

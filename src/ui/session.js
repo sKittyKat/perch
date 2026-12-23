@@ -15,6 +15,7 @@ const PHASES = {
   checking: ['Checking the password', ''],
   waiting: ['Waiting to be let in', 'Someone at that desk has to allow the connection'],
   opening: ['Opening the screen', ''],
+  lane: ['Starting through the meeting servers', 'No direct path yet. The session starts this way and moves to a direct path when one opens'],
 };
 const QUALITIES = [
   ['fast', 'Fastest response'],
@@ -64,7 +65,9 @@ async function main() {
     platform: config.platform,
     nearby: (address) => perch.invoke('net:detours', { address }),
     natKind: () => perch.invoke('net:nat'),
+    fan: { open: (options) => perch.invoke('fan:open', options), close: () => perch.invoke('fan:close'), probe: () => perch.invoke('fan:probe') },
     testDetour: config.testDetour,
+    relayOnly: config.relayOnly,
   });
   let password = config.password;
   let lastClip = '';
@@ -120,6 +123,7 @@ async function main() {
       clearInterval(statsTimer);
       statsTimer = setInterval(showStats, 1000);
       syncClipboard();
+      if (viewer.via === 'lane') toast('Started through the meeting servers: a slower picture, no sound yet. The session moves to a direct path by itself when one opens.', { ms: 9000 });
       if (config.test) selfTest();
       return;
     }
@@ -440,6 +444,12 @@ async function main() {
     updateGrab();
   }
   viewer.on('hello', refreshTools);
+  // the session started through the meeting servers and has now moved up to a direct path
+  viewer.on('lifted', () => {
+    refreshTools();
+    toast('Direct path found. The session now runs at full speed, with sound.', { ms: 6000 });
+    if (config.test) liftedTest();
+  });
   viewer.on('perms', refreshTools);
 
   function nextScreen() {
@@ -596,6 +606,20 @@ async function main() {
 
   // ---- automated check (npm run selftest) ---------------------------------------------
 
+  // What the session looks like a few seconds after it moved up to the direct path.
+  let liftedSeen = null; // the rest of the self-test waits for it before it changes the screen
+  function liftedTest() {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    liftedSeen = (async () => {
+      await wait(1200);
+      await viewer.stats();
+      await wait(1000);
+      const stats = await viewer.stats();
+      perch.send('test:report', { step: 'lifted', ...stats, sound: viewer.perms.sound, track: !!(video.srcObject && video.srcObject.getAudioTracks().length) });
+      viewer.move(0.6, 0.4);
+    })();
+  }
+
   async function selfTest() {
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     const say = (step, data) => perch.send('test:report', { step, ...data });
@@ -609,7 +633,7 @@ async function main() {
     await wait(600);
     const body = 'perch selftest ' + 'x'.repeat(200000);
     const sent = await viewer.sendFile(new File([body], 'perch-selftest.txt'));
-    say('file', { ok: sent.ok, size: body.length });
+    say('file', { ok: sent.ok, size: body.length, reason: sent.reason });
     if (viewer.perms.manage) say('files', await filesTest().catch((err) => ({ ok: false, error: String(err && err.message) })));
     if (viewer.perms.manage && config.shots) {
       // a picture of the file manager with a folder open and one copy made
@@ -636,6 +660,7 @@ async function main() {
       await pasteFilesOnDesk();
       await wait(6000); // time for the other direction, which the test script starts
     }
+    if (liftedSeen) await liftedSeen;
     if (viewer.displays.length > 1) {
       const other = viewer.displays.find((d) => d.id !== viewer.display);
       viewer.setDisplay(other.id);

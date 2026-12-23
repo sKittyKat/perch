@@ -5,6 +5,9 @@
 //
 //   npm run selftest            private broker, nothing leaves this PC
 //   npm run selftest -- --live  through the public meeting servers
+//   npm run selftest -- --only=lane   just the sessions that go through the meeting servers
+//   npm run selftest -- --only=sweep  just the session through a swept door
+//   npm run selftest -- --only=lift   just the session that starts on the meeting servers and moves up
 
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -24,6 +27,7 @@ const winShell = require('../src/main/win-shell.js');
 const clipboardToo = process.argv.includes('--clipboard');
 const live = process.argv.includes('--live');
 const exe = process.argv.find((a) => a.startsWith('--exe='));
+const only = (process.argv.find((a) => a.startsWith('--only=')) || '').slice(7);
 
 const shots = process.argv.includes('--shots') ? join(root, 'design', 'screens') : '';
 if (shots) mkdirSync(shots, { recursive: true });
@@ -99,6 +103,154 @@ function launch(label, env) {
   return app;
 }
 
+// ---- a visitor whose network hides the port it writes from: the swept door ----
+// The desk's door lets nothing in but a port it was swept open for, the way two real networks
+// do when the visitor's hands out a random port for every destination. The visitor has to get
+// in by writing from many ports at once, and the session must then run directly, at full speed.
+async function sweepRun(brokerEnv) {
+  const desk = launch('sweep desk', { ...brokerEnv, PERCH_TEST_INPUT: 'dry', PERCH_TEST_NAT: 'moves', PERCH_TEST_REACH: '3', PERCH_TEST_FAN: '1' });
+  const ready = await desk.wait((e) => e.event === 'ready');
+  if (!ready || !ready.online) return check('a desk starts for the run through a swept door', false);
+  const viewer = launch('sweep viewer', { ...brokerEnv, PERCH_TEST_CONNECT: `${ready.deskId}:${ready.password}`, PERCH_TEST_NET: 'hides' });
+  const trace = await desk.wait((e) => e.event === 'trace' && !(e.live && e.lane), 50000);
+  const fan = viewer.events.find((e) => e.event === 'fan');
+  const sweep = trace && trace.door ? trace.door.sweep : null;
+  check(
+    'a visitor whose network hides its port gets a direct path: the desk sweeps its door open and the visitor writes from many ports',
+    !!trace && trace.live && !trace.lane && /^door \S+ to outside \S+$/.test(trace.path) && !!sweep && sweep.hits >= 1 && !!fan && fan.ok && !!trace.net && trace.net.hides === true,
+    trace ? (trace.live ? `${trace.path}; ${sweep ? sweep.ports + ' ports swept in ' + sweep.rounds + ' round(s), ' + sweep.hits + ' of the visitor\'s ' + (fan ? fan.ports : '?') + ' ports got in' : 'no sweep'}` : 'no path: ' + trace.why) : 'no report'
+  );
+  const video = trace && trace.live && !trace.lane ? await viewer.wait((e) => e.event === 'viewer' && e.step === 'video', 30000) : null;
+  const moved = await desk.wait((e) => e.event === 'dry-input' && e.ev.t === 'mm' && Math.abs(e.ev.x - 0.25) < 0.01 && Math.abs(e.ev.y - 0.75) < 0.01, 15000);
+  check(
+    'the session runs over that path at full speed, picture and pointer',
+    !!video && video.width > 300 && video.frames > 20 && video.route === 'direct' && !!moved,
+    video ? `${video.width}x${video.height}, ${video.frames} frames, ${video.fps} fps, ${video.kbps} kbps, there and back ${video.rttMs} ms` : 'no picture'
+  );
+  await viewer.wait((e) => e.event === 'viewer' && e.step === 'done', 60000);
+  viewer.child.kill();
+  const ended = await desk.wait((e) => e.event === 'session-ended' && e.wasLive, 30000);
+  await new Promise((r) => setTimeout(r, 300));
+  const logFile = join(desk.profile, 'connections.log');
+  const log = existsSync(logFile) ? readFileSync(logFile, 'utf8') : '';
+  check(
+    'the desk log says the sweep opened the way',
+    !!ended && /  (connected: |moved up from the meeting servers to a direct path after [\d.]+ s there: )door \S+ to outside \S+, through this desk's own door, which a sweep of \d+ ports opened for a visitor whose network hides its port \(round \d\)/.test(log),
+    (log.split('\n').filter((l) => /connected|moved up|no path/.test(l)).pop() || 'no log').trim().slice(0, 220)
+  );
+  desk.child.kill();
+}
+
+// ---- start through the meeting servers, then move up to a direct path mid-session ----
+// No direct path at first, so the session starts through the broker. A few seconds in, the
+// desk sweeps its door open and the visitor gets through: picture, sound and channels have to
+// move over to the direct path while files are on their way, and nothing may be lost.
+async function liftRun(brokerEnv) {
+  const desk = launch('lift desk', { ...brokerEnv, PERCH_TEST_INPUT: 'dry', PERCH_TEST_NAT: 'moves', PERCH_TEST_REACH: '3', PERCH_TEST_FAN: 'late', PERCH_TEST_LANE: '1' });
+  const ready = await desk.wait((e) => e.event === 'ready');
+  if (!ready || !ready.online) return check('a desk starts for the run that moves up to a direct path', false);
+  const viewer = launch('lift viewer', { ...brokerEnv, PERCH_TEST_CONNECT: `${ready.deskId}:${ready.password}`, PERCH_TEST_NET: 'hides' });
+  const started = await desk.wait((e) => e.event === 'trace', 50000);
+  const before = started && started.live ? await viewer.wait((e) => e.event === 'viewer' && e.step === 'video', 30000) : null;
+  check(
+    'with no direct path yet, the session starts through the meeting servers',
+    !!started && started.live && started.lane && !!before && before.route === 'meeting servers' && before.frames > 3,
+    before ? `${before.width}x${before.height} ${before.codec}, ${before.frames} pictures in the first seconds, ${before.fps} a second` : started ? (started.live ? 'no picture' : 'no path: ' + started.why) : 'no report'
+  );
+  const moved = await desk.wait((e) => e.event === 'trace' && e.live && e.lifted, 40000);
+  const after = moved ? await viewer.wait((e) => e.event === 'viewer' && e.step === 'lifted', 30000) : null;
+  const sweep = moved && moved.door ? moved.door.sweep : null;
+  check(
+    'the session moves up to the direct path the moment the sweep opens it: full picture, sound allowed again',
+    !!moved && /^door \S+ to outside \S+$/.test(moved.path) && !!sweep && sweep.hits >= 1 && !!after && after.route === 'direct' && !!before && after.width >= before.width && after.fps >= 15 && after.sound === true && after.track === true,
+    after ? `${moved.path}; ${after.width}x${after.height}, ${after.fps} fps, ${after.kbps} kbps, there and back ${after.rttMs} ms; sound ${after.sound ? 'allowed' : 'not allowed'}` : moved ? 'moved up, no picture report' : 'never moved up'
+  );
+  const pointed = await desk.wait((e) => e.event === 'dry-input' && e.ev.t === 'mm' && Math.abs(e.ev.x - 0.6) < 0.01 && Math.abs(e.ev.y - 0.4) < 0.01, 15000);
+  const file = await viewer.wait((e) => e.event === 'viewer' && e.step === 'file', 60000);
+  const files = await viewer.wait((e) => e.event === 'viewer' && e.step === 'files', 120000);
+  check(
+    'the pointer works on the new path, and the files that were on their way all arrive',
+    !!pointed && !!file && file.ok && !!files && files.ok !== false && files.upload && files.same,
+    `pointer ${pointed ? pointed.ev.x + ',' + pointed.ev.y : 'never arrived'}; file ${file ? (file.ok ? 'sent' : 'failed: ' + file.reason) : 'no report'}; file manager ${files ? JSON.stringify(files).slice(0, 160) : 'no report'}`
+  );
+  await viewer.wait((e) => e.event === 'viewer' && e.step === 'done', 60000);
+  viewer.child.kill();
+  const ended = await desk.wait((e) => e.event === 'session-ended' && e.wasLive, 30000);
+  await new Promise((r) => setTimeout(r, 300));
+  const logFile = join(desk.profile, 'connections.log');
+  const log = existsSync(logFile) ? readFileSync(logFile, 'utf8') : '';
+  check(
+    'the desk log tells both halves: started through the meeting servers, then moved up',
+    !!ended && /  connected: through the meeting server \S+ for a start, because no direct path had opened after [\d.]+ s: /.test(log) && /  moved up from the meeting servers to a direct path after [\d.]+ s there: door \S+ to outside \S+, through this desk's own door, which a sweep of \d+ ports opened/.test(log),
+    (log.split('\n').find((l) => /moved up/.test(l)) || log.split('\n').find((l) => /connected|no path/.test(l)) || 'no log').trim().slice(0, 240)
+  );
+  desk.child.kill();
+}
+
+// ---- networks that refuse every direct connection: through the meeting servers ----
+// The desk is told to give up on a direct path at once, so the whole session (picture, pointer,
+// files) has to travel through the broker. A second run has a phone page that is sent whole
+// pictures, the way a device that can decode nothing else gets them.
+async function laneRuns(brokerEnv) {
+  const desk = launch('lane desk', { ...brokerEnv, PERCH_TEST_INPUT: 'dry', PERCH_TEST_NAT: 'keeps', PERCH_TEST_LANE: '1' });
+  const ready = await desk.wait((e) => e.event === 'ready');
+  if (!ready || !ready.online) return check('a desk starts for the run through the meeting servers', false);
+  const target = `${ready.deskId}:${ready.password}`;
+  const viewer = launch('lane viewer', { ...brokerEnv, PERCH_TEST_CONNECT: target, PERCH_TEST_NET: 'hides' });
+  const trace = await desk.wait((e) => e.event === 'trace', 45000);
+  check(
+    'with no direct path, the session goes through the meeting servers',
+    !!trace && trace.live && trace.lane && /^the meeting server /.test(trace.path),
+    trace ? (trace.live ? 'through ' + trace.path : 'no path: ' + trace.why) : 'no report'
+  );
+  const video = await viewer.wait((e) => e.event === 'viewer' && e.step === 'video', 30000);
+  const sound = await viewer.wait((e) => e.event === 'viewer' && e.step === 'sound', 5000);
+  check(
+    'the picture arrives that way, and no sound is promised',
+    !!video && video.frames > 3 && video.width >= 640 && video.route === 'meeting servers' && !!sound && !sound.allowed,
+    video ? `${video.width}x${video.height} ${video.codec}, ${video.frames} pictures, ${video.fps} a second, ${video.kbps} kbps, there and back ${video.rttMs} ms` : 'no picture'
+  );
+  const moved = await desk.wait((e) => e.event === 'dry-input' && e.ev.t === 'mm' && Math.abs(e.ev.x - 0.25) < 0.01 && Math.abs(e.ev.y - 0.75) < 0.01, 15000);
+  const file = await viewer.wait((e) => e.event === 'viewer' && e.step === 'file', 60000);
+  const files = await viewer.wait((e) => e.event === 'viewer' && e.step === 'files', 120000);
+  check(
+    'pointer, a sent file and the file manager work that way too',
+    !!moved && !!file && file.ok && !!files && files.ok !== false && files.upload && files.same,
+    `pointer ${moved ? moved.ev.x + ',' + moved.ev.y : 'never arrived'}; file ${file ? (file.ok ? 'sent' : 'failed') : 'no report'}; file manager ${files ? JSON.stringify(files).slice(0, 160) : 'no report'}`
+  );
+  const switched = await viewer.wait((e) => e.event === 'viewer' && (e.step === 'display' || e.step === 'done'), 60000);
+  if (switched && switched.step === 'display') {
+    check('another screen can be chosen on that way', switched.switched && switched.width > 0, `${switched.width}x${switched.height}`);
+    await viewer.wait((e) => e.event === 'viewer' && e.step === 'done', 20000);
+  }
+  await new Promise((r) => setTimeout(r, 300));
+  const logFile = join(desk.profile, 'connections.log');
+  const log = existsSync(logFile) ? readFileSync(logFile, 'utf8') : '';
+  check(
+    "the desk log says what the visitor's app measured about its network",
+    !!trace && !!trace.net && trace.net.hides === true && /    the visitor's network, as its app measured it: hides its ports: .*\(25041\/31877, 9021\/40112, 51200\/17733\)/.test(log),
+    (log.split('\n').find((l) => /as its app measured it/.test(l)) || 'not in the log').trim().slice(0, 200)
+  );
+  check('the desk log says which way the session took and why', /  connected: through the meeting server \S+ for a start, because no direct path had opened after [\d.]+ s: /.test(log), (log.split('\n').find((l) => /connected|no path/.test(l)) || 'no log').trim().slice(0, 200));
+  viewer.child.kill();
+  const ended = await desk.wait((e) => e.event === 'session-ended' && e.wasLive, 30000);
+  check('the desk notices the visitor left on that way', !!ended, ended ? ended.reason : 'still marked connected');
+  desk.child.kill();
+
+  const plain = launch('lane desk, whole pictures', { ...brokerEnv, PERCH_TEST_INPUT: 'dry', PERCH_TEST_NAT: 'keeps', PERCH_TEST_LANE: '1', PERCH_TEST_LANE_CODEC: 'jpeg' });
+  const plainReady = await plain.wait((e) => e.event === 'ready');
+  if (!plainReady || !plainReady.online) return check('a desk starts for the phone run through the meeting servers', false);
+  const phone = launch('lane phone', { ...brokerEnv, PERCH_TEST_PHONE: `${plainReady.deskId}:${plainReady.password}` });
+  const saw = await phone.wait((e) => e.event === 'phone', 60000);
+  check(
+    'the phone page gets in through the meeting servers, also as whole pictures',
+    !!saw && saw.live && saw.width > 300,
+    saw ? saw.error || `${saw.width}x${saw.height}` : 'no report'
+  );
+  phone.child.kill();
+  plain.child.kill();
+}
+
 async function main() {
   let broker = null;
   let brokerEnv = {};
@@ -123,6 +275,16 @@ async function main() {
     brokerEnv = { PERCH_BROKERS: 'ws://127.0.0.1:' + server.address().port };
   }
   console.log(live ? 'Using the public meeting servers.' : 'Using a private broker on this PC.');
+  const closeBroker = () => {
+    if (!broker) return;
+    broker.aedes.close();
+    broker.server.close();
+    broker.tcp.close();
+  };
+  if (only === 'lane' || only === 'sweep' || only === 'lift') {
+    await (only === 'lane' ? laneRuns : only === 'lift' ? liftRun : sweepRun)(brokerEnv);
+    return closeBroker();
+  }
 
   const cursorBefore = input.cursorPosition();
 
@@ -227,7 +389,7 @@ async function main() {
       check('a desk starts for the second-router run', false);
     } else {
       const far = launch('routed viewer', { ...brokerEnv, PERCH_TEST_CONNECT: `${routedReady.deskId}:${routedReady.password}`, PERCH_TEST_DETOUR: '1' });
-      const trace = await routed.wait((e) => e.event === 'trace', 50000);
+      const trace = await routed.wait((e) => e.event === 'trace' && !(e.live && e.lane), 50000);
       check(
         'a visitor behind a second router is reached through that router',
         !!trace && trace.live && trace.detours > 0,
@@ -236,7 +398,7 @@ async function main() {
       await new Promise((r) => setTimeout(r, 300));
       const logFile = join(routed.profile, 'connections.log');
       const log = existsSync(logFile) ? readFileSync(logFile, 'utf8') : '';
-      check('the desk writes the path it used to its connection log', /  connected: own \S+ to \S+ \S+/.test(log), log.split('\n')[1] || 'no log');
+      check('the desk writes the path it used to its connection log', /  (connected: |moved up from the meeting servers to a direct path after [\d.]+ s there: )own \S+ to \S+ \S+/.test(log), (log.split('\n').filter((l) => /  connected: own|moved up/.test(l)).pop() || log.split('\n')[1] || 'no log').trim().slice(0, 220));
       // which side writes to the other's outside address first follows from the desk's kind of network
       const firstTrace = host.events.find((e) => e.event === 'trace');
       check(
@@ -247,10 +409,12 @@ async function main() {
       far.child.kill();
 
       // ---- a visitor on another network, known only by its outside address ----
-      // No path can open here (this PC cannot reach itself by its outside address), which is
-      // the point: the desk must be seen to write first and to say in its log what it tried.
+      // No direct path can open here (this PC cannot reach itself by its outside address), which
+      // is the point: the desk must be seen to write first, to say in its log what it tried, and
+      // then to take the session through the meeting servers by itself.
       const lost = launch('far viewer', { ...brokerEnv, PERCH_TEST_CONNECT: `${routedReady.deskId}:${routedReady.password}`, PERCH_TEST_DETOUR: 'far' });
-      const gaveUp = await routed.wait((e) => e.event === 'trace' && !e.live, 60000);
+      const farFrom = routed.events.length; // only what this visitor's session reports
+      const gaveUp = await routed.wait((e) => e.event === 'trace' && (e.lane || !e.live) && routed.events.indexOf(e) >= farFrom, 60000);
       await new Promise((r) => setTimeout(r, 300));
       const farLog = existsSync(logFile) ? readFileSync(logFile, 'utf8') : '';
       const sawFar = !!gaveUp && gaveUp.hold && gaveUp.hold.held > 0;
@@ -263,6 +427,12 @@ async function main() {
           gaveUp ? `kept back for ${gaveUp.hold.after} ms; ${(farLog.match(/: wrote \d+ times, \d+ answered, heard from it \d+ times/) || ['nothing noted about what was tried'])[0].slice(2)}` : 'no report'
         );
       }
+      const farVideo = gaveUp && gaveUp.lane ? await lost.wait((e) => e.event === 'viewer' && e.step === 'video', 30000) : null;
+      check(
+        'a visitor that no direct path reaches gets in through the meeting servers, by itself',
+        !!gaveUp && gaveUp.live && gaveUp.lane && !!farVideo && farVideo.frames > 3 && /connected: through the meeting server \S+ for a start, because no direct path had opened after [\d.]+ s: /.test(farLog),
+        gaveUp ? (gaveUp.lane ? `through ${gaveUp.path}; ${farVideo ? farVideo.frames + ' pictures, ' + farVideo.kbps + ' kbps' : 'no picture'}; ${(farLog.match(/no direct path was found in \d+ s/) || [''])[0]}` : 'no path: ' + gaveUp.why) : 'no report'
+      );
       lost.child.kill();
     }
     routed.child.kill();
@@ -279,7 +449,7 @@ async function main() {
       check('a desk starts for the run through its own door', false);
     } else {
       const caller = launch('door viewer', { ...brokerEnv, PERCH_TEST_CONNECT: `${doorReady.deskId}:${doorReady.password}` });
-      const through = await doorDesk.wait((e) => e.event === 'trace', 50000);
+      const through = await doorDesk.wait((e) => e.event === 'trace' && !(e.live && e.lane), 50000);
       check(
         'a visitor reaches the desk through the desk\'s own door',
         !!through && through.live && through.order === 'door' && /^door \S+ to outside \S+$/.test(through.path),
@@ -297,9 +467,93 @@ async function main() {
       );
       const doorLog = join(doorDesk.profile, 'connections.log');
       const said = existsSync(doorLog) ? readFileSync(doorLog, 'utf8') : '';
-      check('the log says the session came through the door', /  connected: door \S+ to outside \S+, through this desk's own door/.test(said), said.split('\n')[1] || 'no log');
+      check('the log says the session came through the door', /  (connected: |moved up from the meeting servers to a direct path after [\d.]+ s there: )door \S+ to outside \S+, through this desk's own door/.test(said), (said.split('\n').filter((l) => /connected: door|moved up/.test(l)).pop() || said.split('\n')[1] || 'no log').trim().slice(0, 220));
     }
     doorDesk.child.kill();
+  }
+
+  // ---- networks that refuse every direct path: the relay ----
+  // Both sides may use nothing but the relay here. The desk asks a stand-in for Cloudflare for
+  // the relay's details, exactly as it does with a real key, and hands them to the visitor.
+  // First on a desk whose network needs the visitor to write first (it opens its door as well),
+  // then on one that writes first itself.
+  if (mine.length) {
+    const { TurnServer } = require('./turn-server.cjs');
+    const turn = new TurnServer({ address: mine[0] });
+    const where = await turn.start();
+    const KEY = 'selftestkey0001:selftest-secret-0123456789';
+    const asked = [];
+    const cloud = http.createServer((req, res) => {
+      req.resume();
+      const ok = req.method === 'POST' && req.url === '/v1/turn/keys/selftestkey0001/credentials/generate-ice-servers' && req.headers.authorization === 'Bearer selftest-secret-0123456789';
+      asked.push(ok);
+      res.writeHead(ok ? 201 : 401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(ok ? { iceServers: [{ urls: ['stun:' + where.address + ':' + where.port] }, { urls: [where.url], username: turn.username, credential: turn.password }] } : {}));
+    });
+    await new Promise((r) => cloud.listen(0, '127.0.0.1', r));
+    const relayEnv = { ...brokerEnv, PERCH_TEST_RELAY_ONLY: '1' };
+    const deskEnv = { ...relayEnv, PERCH_TEST_INPUT: 'dry', PERCH_TEST_RELAY_API: `http://127.0.0.1:${cloud.address().port}/v1/turn/keys/`, PERCH_TEST_RELAY_KEY: KEY };
+
+    const relayDesk = launch('relay desk', { ...deskEnv, PERCH_TEST_NAT: 'moves', PERCH_TEST_REACH: '3' });
+    const relayReady = await relayDesk.wait((e) => e.event === 'ready');
+    if (!relayReady || !relayReady.online) {
+      check('a desk starts for the run through the relay', false);
+    } else {
+      const caller = launch('relay viewer', { ...relayEnv, PERCH_TEST_CONNECT: `${relayReady.deskId}:${relayReady.password}` });
+      const through = await relayDesk.wait((e) => e.event === 'trace' && !(e.live && e.lane), 50000);
+      check(
+        'with every direct path refused, a visitor reaches the desk through the relay',
+        !!through && through.live && through.viaRelay && through.order === 'door' && /^relay \S+( tcp)? to relay \S+( tcp)?$/.test(through.path),
+        through ? (through.live ? through.path + ', order ' + through.order : 'no path: ' + through.why) : 'no report'
+      );
+      const picture = through && through.live ? await caller.wait((e) => e.event === 'viewer' && e.step === 'video', 30000) : null;
+      await caller.wait((e) => e.event === 'viewer' && e.step === 'done', 40000);
+      caller.child.kill();
+      const passed = { ...turn.stats };
+      check(
+        'the picture and everything else pass through the relay',
+        !!picture && picture.width > 300 && picture.frames > 20 && passed.toPeers > 400 && passed.toClients > 400,
+        picture ? `${picture.width}x${picture.height}, ${picture.frames} frames, ${picture.fps} fps, ${picture.kbps} kbps; the relay passed on ${passed.toPeers} packets` : `no picture; the relay passed on ${passed.toPeers} packets`
+      );
+      const relayLog = join(relayDesk.profile, 'connections.log');
+      const said = existsSync(relayLog) ? readFileSync(relayLog, 'utf8') : '';
+      check('the log says the session went through the relay', /  (connected: |moved up from the meeting servers to a direct path after [\d.]+ s there: )relay \S+( tcp)? to relay \S+( tcp)?, through the relay server/.test(said), (said.split('\n').filter((l) => /connected: relay|moved up/.test(l)).pop() || said.split('\n')[1] || 'no log').trim().slice(0, 220));
+      check('the desk asked for the relay\'s details once, with its key', asked.length === 1 && asked[0] === true, `${asked.length} request${asked.length === 1 ? '' : 's'}`);
+    }
+    relayDesk.child.kill();
+
+    const plainDesk = launch('relay desk 2', deskEnv);
+    const plainReady = await plainDesk.wait((e) => e.event === 'ready');
+    if (!plainReady || !plainReady.online) {
+      check('a second desk starts for the run through the relay', false);
+    } else {
+      const caller = launch('relay viewer 2', { ...relayEnv, PERCH_TEST_CONNECT: `${plainReady.deskId}:${plainReady.password}` });
+      const through = await plainDesk.wait((e) => e.event === 'trace' && !(e.live && e.lane), 50000);
+      check(
+        'the relay also carries a session to a desk that writes first',
+        !!through && through.live && through.viaRelay && through.order !== 'door',
+        through ? (through.live ? through.path + ', order ' + through.order : 'no path: ' + through.why) : 'no report'
+      );
+      caller.child.kill();
+    }
+    plainDesk.child.kill();
+
+    // the key typed into Settings, as a person does it: a wrong secret first, then the right one
+    const formDesk = launch('relay settings', { ...brokerEnv, PERCH_TEST_INPUT: 'dry', PERCH_TEST_RELAY_API: deskEnv.PERCH_TEST_RELAY_API, PERCH_TEST_RELAY_FORM: KEY });
+    const form = await formDesk.wait((e) => e.event === 'relay-form', 60000);
+    check(
+      'Settings: a key that is refused is not kept, and the page says why',
+      !!form && !!form.refused && form.refused.tone === 'bad' && /refused this key/.test(form.refused.text) && !form.refused.formHidden && !form.keptAfterRefusal,
+      form ? (form.error || (form.refused && form.refused.text)) : 'no report'
+    );
+    check(
+      'Settings: a good key is stored protected by Windows, switched on and tried at the relay',
+      !!form && !!form.accepted && form.accepted.tone === 'good' && /relay works/.test(form.accepted.text) && form.accepted.formHidden && form.stored && !form.plain && form.read && form.state.set && form.state.ok,
+      form ? (form.error || (form.accepted && form.accepted.text) + (form.plain ? '; the secret is readable in settings.json' : '')) : 'no report'
+    );
+    formDesk.child.kill();
+    cloud.close();
+    turn.stop();
   }
 
   // ---- second part: a desk on a dry run, where nothing typed or clicked reaches Windows ----
@@ -375,11 +629,10 @@ async function main() {
     setTimeout(() => tidy(join(tmpdir(), 'Perch', 'clipboard')), 1200);
   }
 
-  if (broker) {
-    broker.aedes.close();
-    broker.server.close();
-    broker.tcp.close();
-  }
+  await sweepRun(brokerEnv);
+  await liftRun(brokerEnv);
+  await laneRuns(brokerEnv);
+  closeBroker();
 }
 
 main()

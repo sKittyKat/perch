@@ -3,9 +3,13 @@
 
 import { Emitter } from '../../shared/emitter';
 import { connectToDesk } from '../../shared/viewer-link';
-import { parseCandidate, Detours, revealCandidates, diagnose, usesRelay, ROUTE_TEXT } from '../../shared/paths';
+import { parseCandidate, Detours, revealCandidates, usesRelay, ROUTE_TEXT } from '../../shared/paths';
+import { Lane, laneKeys, laneTopics } from '../../shared/lane';
+import { ScreenReceiver, laneCodecs } from './lane-video';
 
 const OPEN_TIMEOUT_MS = 75000;
+const LANE_ASK_MS = 12000; // no direct path by then: ask the desk for the way through the meeting servers
+const LANE_OPEN_MS = 25000;
 const FILE_CHUNK = 60 * 1024;
 const MOVE_GAP_MS = 8; // pointer positions go out at once, at most 125 a second
 const WHEEL_GAP_MS = 16;
@@ -53,13 +57,18 @@ function farAway(c) {
 const withoutCandidates = (sdp) => sdp.replace(/^a=candidate:.*\r?\n/gm, '');
 
 export class Viewer extends Emitter {
+  // A session that finds no direct path goes through the meeting servers (shared/lane.js);
+  // "via" then reads 'lane', and the phase 'lane' is announced before 'live'.
   // events: phase(name)  error({code, detail})  ended({reason})  hello()  display(id)
   //         perms(perms)  quality(name)  clip(text)  unstable(bool)
   //         cursor({c: shape, x, y})  clipfiles({items, count})
   // addresses(): this device's own network addresses, where the app shell knows them.
   // nearby(address): devices near this one to try when the desk's address cannot be reached.
   // natKind(): how this device's network treats a stranger, where the app shell can measure it.
-  constructor({ transport, video, name, platform, addresses, nearby, natKind, testDetour }) {
+  // fan: { open({ ip, port, token, n, inner }), close() } where the app shell can write to a
+  //      desk's door from many ports at once (main/fan.js, the phone's Fan.java). That gets a
+  //      device whose network hides its port a direct path all the same.
+  constructor({ transport, video, name, platform, addresses, nearby, natKind, fan, testDetour, relayOnly }) {
     super();
     this.transport = transport;
     this.video = video;
@@ -68,8 +77,10 @@ export class Viewer extends Emitter {
     this.addresses = addresses || null;
     this.nearby = nearby || null;
     this.natKind = natKind || null;
+    this.fanShell = fan && typeof fan.open === 'function' ? fan : null;
     this.detours = null;
     this.testDetour = testDetour === 'far' ? 'far' : !!testDetour;
+    this.relayOnly = !!relayOnly; // self-test: nothing but the relay may carry the session
     this.mine = []; // the addresses this device offered, and the desk's
     this.theirs = [];
     this.relay = false;
@@ -80,6 +91,15 @@ export class Viewer extends Emitter {
     this.perms = { control: false, clipboard: false, files: false, manage: false, sound: false };
     this.quality = 'balanced';
     this.pc = null;
+    this.lane = null;
+    this.laneOld = null; // a lane the session has left, kept while a file is still on its way through it
+    this.laneIdle = 0;
+    this.peerStream = null; // the picture and sound of the direct connection
+    this.lifting = false;
+    this.screen = null;
+    this.via = 'direct'; // or 'lane'
+    this.deskLane = false; // the desk can take a session through the meeting servers
+    this.askedLane = false;
     this.ctl = null;
     this.ptr = null;
     this.channel = null;
@@ -106,6 +126,14 @@ export class Viewer extends Emitter {
     const nat = Promise.resolve()
       .then(() => (this.natKind ? this.natKind() : ''))
       .then((k) => String(k || ''), () => '');
+    const pictures = laneCodecs().catch(() => []);
+    // what this device's network does with its ports, for a desk that may have to sweep its door open
+    const net = Promise.resolve()
+      .then(() => (this.fanShell && typeof this.fanShell.probe === 'function' ? this.fanShell.probe() : null))
+      .then((rows) => (Array.isArray(rows) ? rows : null))
+      .catch(() => null);
+    this.via = 'direct';
+    this.deskLane = this.askedLane = false;
 
     let link;
     try {
@@ -140,47 +168,66 @@ export class Viewer extends Emitter {
           this.displays = Array.isArray(m.displays) ? m.displays : [];
           this.display = String(m.display || '');
           this.perms = { ...this.perms, ...m.perms };
+          this.deskLane = !!m.lane;
           this._openPeer(Array.isArray(m.iceServers) ? m.iceServers : [], channel);
           this.emit('phase', 'opening');
         } else if (m.k === 'deny') {
           this._fail(m.reason === 'declined' ? 'declined' : 'desk-busy');
         } else if (m.k === 'offer' && this.pc && !remoteSet) {
-          await this.pc.setRemoteDescription({ type: 'offer', sdp: String(m.sdp) });
+          // the session may move onto the lane while this is under way: the peer is then gone
+          const pc = this.pc;
+          await pc.setRemoteDescription({ type: 'offer', sdp: String(m.sdp) });
+          if (this.pc !== pc) return;
           remoteSet = true;
           for (const c of pendingIce.splice(0)) await this._addRemote(c);
-          const answer = await this.pc.createAnswer();
+          const answer = await pc.createAnswer();
+          if (this.pc !== pc) return;
           try {
-            await this.pc.setLocalDescription({ type: 'answer', sdp: stereoSound(answer.sdp) });
+            await pc.setLocalDescription({ type: 'answer', sdp: stereoSound(answer.sdp) });
           } catch {
-            await this.pc.setLocalDescription(answer); // as the browser wrote it
+            if (this.pc !== pc) return;
+            await pc.setLocalDescription(answer); // as the browser wrote it
           }
-          const sdp = this.pc.localDescription.sdp;
+          if (this.pc !== pc) return;
+          const sdp = pc.localDescription.sdp;
           channel.send({ k: 'answer', sdp: this.testDetour ? withoutCandidates(sdp) : sdp });
         } else if (m.k === 'ice' && m.c) {
+          if (!this.pc) return;
           if (remoteSet) await this._addRemote(m.c);
           else pendingIce.push(m.c);
+        } else if (m.k === 'fan') {
+          this._fan(channel, m);
+        } else if (m.k === 'lane') {
+          this._openLane(channel);
         } else if (m.k === 'bye' && this.state === 'connecting') {
           // the desk gave up on finding a path before this side did
-          if (this.pc && (m.reason === 'ended' || m.reason === 'timeout')) this._noRoute();
+          if ((this.pc || this.lane) && (m.reason === 'ended' || m.reason === 'timeout')) this._noRoute();
           else this._fail('desk-busy');
         }
       } catch (err) {
+        if (this.lane || this.channel !== channel) return; // the peer was dropped for the lane
         console.error('[perch] could not open the session:', err);
         this._fail('no-route');
       }
     });
     const kind = await Promise.race([nat, new Promise((r) => setTimeout(() => r(''), 2000))]);
+    const lane = await Promise.race([pictures, new Promise((r) => setTimeout(() => r(['jpeg']), 1500))]);
     if (this.channel !== channel || abort.signal.aborted) return;
-    channel.send({ k: 'intro', name: this.name, platform: this.platform, nat: kind });
+    // lane: the kinds of picture this device can show, should the session need the meeting servers
+    const seen = await Promise.race([net, new Promise((r) => setTimeout(() => r(undefined), 600))]);
+    if (this.channel !== channel || abort.signal.aborted) return;
+    channel.send({ k: 'intro', name: this.name, platform: this.platform, nat: kind, lane, fan: this.fanShell ? 1 : 0, ...(seen ? { net: seen } : {}) });
+    // a measurement that took longer follows by itself
+    if (seen === undefined) net.then((rows) => rows && this.channel === channel && !channel.closed && channel.send({ k: 'net', rows }));
   }
 
   _openPeer(iceServers, channel) {
-    const pc = (this.pc = new RTCPeerConnection({ iceServers }));
+    const pc = (this.pc = new RTCPeerConnection({ iceServers, ...(this.relayOnly ? { iceTransportPolicy: 'relay' } : {}) }));
     this.relay = usesRelay(iceServers);
     // A desk this device cannot write to directly is also tried at each device near this one,
     // at the desk's port: one of them may be the router the desk is behind.
     const detours = (this.detours = this.nearby
-      ? new Detours({ lookup: this.nearby, add: (c) => this.pc === pc && this.state === 'connecting' && pc.addIceCandidate(c).catch(() => {}) })
+      ? new Detours({ lookup: this.nearby, add: (c) => this.pc === pc && (this.state === 'connecting' || !!this.lane) && pc.addIceCandidate(c).catch(() => {}) })
       : null);
     pc.onicecandidate = (e) => {
       if (!e.candidate || channel.closed) return;
@@ -199,30 +246,18 @@ export class Viewer extends Emitter {
       if ('jitterBufferTarget' in receiver) receiver.jitterBufferTarget = 0;
       else if ('playoutDelayHint' in receiver) receiver.playoutDelayHint = 0;
       const stream = e.streams[0] || new MediaStream([e.track]);
-      if (this.video.srcObject !== stream) {
-        this.video.srcObject = stream;
-        this.video.play().catch(() => {
-          this.video.muted = true; // sound needs a tap first on some devices
-          this.video.play().catch(() => {});
-        });
-      }
+      this.peerStream = stream;
+      if (!this.lane) this._show(stream); // on the meeting servers it is shown once the session moves up
     };
-    pc.ondatachannel = (e) => {
-      const ch = e.channel;
-      if (ch.label === 'ctl') {
-        this.ctl = ch;
-        ch.onmessage = (ev) => this._onControl(ev.data);
-      } else if (ch.label === 'ptr') {
-        this.ptr = ch;
-      } else if (ch.label === 'fs') {
-        this.fs = ch;
-        ch.onmessage = (ev) => this._onFiles(ev.data);
-      }
-    };
+    pc.ondatachannel = (e) => this._adopt(e.channel);
+    // the desk moves a session without a direct path onto the lane by itself; this is for a
+    // desk that has not noticed
+    this._later(() => this.pc === pc && this.state === 'connecting' && this._askLane(channel), LANE_ASK_MS);
     pc.onconnectionstatechange = () => {
       if (this.pc !== pc) return;
       const state = pc.connectionState;
       if (state === 'connected') {
+        if (this.lane) return void this._lift(); // the direct path opened under a session on the meeting servers
         if (this.state === 'connecting') {
           this.state = 'live';
           this._clearTimers();
@@ -231,13 +266,148 @@ export class Viewer extends Emitter {
           this.emit('phase', 'live');
         }
         this.emit('unstable', false);
+      } else if (this.lane) {
+        // the session runs through the meeting servers: the direct attempt may give up and be taken up again
       } else if (state === 'disconnected') {
         this.emit('unstable', true);
       } else if (state === 'failed') {
         if (this.state === 'live') this._end('lost');
-        else this._noRoute();
+        else if (!this._askLane(channel)) this._noRoute();
       }
     };
+  }
+
+  // A channel the desk opened, on the peer connection or on the lane.
+  _adopt(ch) {
+    if (ch.label === 'ctl') {
+      this.ctl = ch;
+      ch.onmessage = (ev) => this._onControl(ev.data);
+    } else if (ch.label === 'ptr') {
+      this.ptr = ch;
+    } else if (ch.label === 'fs') {
+      this.fs = ch;
+      ch.onmessage = (ev) => this._onFiles(ev.data);
+    }
+  }
+
+  _show(stream) {
+    if (this.video.srcObject === stream) return;
+    this.video.srcObject = stream;
+    this.video.play().catch(() => {
+      this.video.muted = true; // sound needs a tap first on some devices
+      this.video.play().catch(() => {});
+    });
+  }
+
+  // A channel of this side's making, for one file.
+  _data(label) {
+    return this.lane ? this.lane.channel(label) : this.pc.createDataChannel(label);
+  }
+
+  // The desk has opened its door for many ports of this device's address: write to the door
+  // from many ports at once. Where one gets in, a local port stands for the desk from then on.
+  async _fan(channel, m) {
+    const pc = this.pc;
+    const to = m && m.to;
+    const trying = () => this.state === 'connecting' || !!this.lane; // also beside a session on the meeting servers
+    if (!pc || !this.fanShell || !to || !trying()) return;
+    const inner = [...new Set(this.mine.filter((c) => c && c.type === 'host' && c.protocol === 'udp').map((c) => c.port))].slice(0, 8);
+    let r = null;
+    try {
+      r = await this.fanShell.open({ ip: String(to.ip || ''), port: Number(to.port), token: String(m.token || ''), n: Math.max(1, Math.min(512, Number(m.n) || 256)), inner });
+    } catch {}
+    if (this.pc !== pc || !trying() || channel.closed) return;
+    const port = r && r.ok ? Number(r.port) : 0;
+    if (!port || !/^\d{1,3}(\.\d{1,3}){3}$/.test(String(r.address))) return channel.send({ k: 'fan-miss' });
+    channel.send({ k: 'fan-ok' });
+    const mid = (/^a=mid:(\S+)/m.exec((pc.remoteDescription && pc.remoteDescription.sdp) || '') || [])[1] || '0';
+    await pc.addIceCandidate({ candidate: `candidate:4078 1 udp 2122260223 ${r.address} ${port} typ host`, sdpMid: mid, sdpMLineIndex: 0 }).catch(() => {});
+  }
+
+  // This side found no direct path: ask the desk for the way through the meeting servers.
+  _askLane(channel) {
+    if (!this.deskLane || this.lane || channel.closed) return false;
+    if (!this.askedLane) {
+      this.askedLane = true;
+      channel.send({ k: 'lane-ask' });
+      this._later(() => this.state === 'connecting' && !this.lane && this._noRoute(), 10000);
+    }
+    return true;
+  }
+
+  // The desk moved the session onto the meeting servers: the picture is decoded here, and the
+  // channels come from the lane under the names they have on a direct connection.
+  _openLane(channel) {
+    if (this.lane || this.state !== 'connecting' || this.channel !== channel) return;
+    // The connection stays: its attempt goes on beside the session, which moves up to the
+    // direct path when one opens (see _lift). One that is up already needs no other way.
+    if (this.pc && this.pc.connectionState === 'connected') return;
+    this.video.srcObject = null;
+    this.via = 'lane';
+    const lane = (this.lane = new Lane({ transport: this.transport, ...laneTopics(channel), ...laneKeys(channel) }));
+    this.screen = new ScreenReceiver({ lane, video: this.video });
+    lane.on('channel', (ch) => this.lane === lane && this._adopt(ch));
+    lane.on('open', () => {
+      if (this.lane !== lane || this.state !== 'connecting') return;
+      this.state = 'live';
+      this._clearTimers(); // the pairing channel stays: the direct attempt still needs it
+      this.emit('phase', 'live');
+    });
+    lane.on('unstable', (shaky) => this.lane === lane && this.emit('unstable', shaky));
+    // once the session has moved up, the lane closing only means its last file is through
+    const gone = (reason) => (this.lane !== lane ? this._dropLane(lane) : this.state === 'live' ? this._end(reason) : this._noRoute());
+    lane.on('bye', () => gone('desk-ended'));
+    lane.on('lost', () => gone('lost'));
+    this._clearTimers();
+    this._later(() => this.state === 'connecting' && this._noRoute(), LANE_OPEN_MS);
+    // said only if it takes a moment: a direct path often opens before this way has started
+    this._later(() => this.lane === lane && this.state === 'connecting' && this.emit('phase', 'lane'), 600);
+    lane.start();
+  }
+
+  // The direct path opened under a session on the meeting servers. The picture changes over
+  // once the direct one has its first frame, so the screen never goes dark; a file on its way
+  // keeps the channel it started on, and the lane closes after the last of them.
+  _lift() {
+    const lane = this.lane;
+    const pc = this.pc;
+    if (!lane || !pc || this.lifting) return;
+    this.lifting = true;
+    const stream = this.peerStream;
+    const go = () => {
+      this.lifting = false;
+      if (this.lane !== lane || this.pc !== pc || pc.connectionState !== 'connected') return;
+      const screen = this.screen;
+      const first = this.state === 'connecting'; // the direct path won before the other way had started
+      this.lane = this.screen = null;
+      this.via = 'direct';
+      this.last = null;
+      if (stream) this._show(stream);
+      if (screen) screen.close();
+      if (this.detours) this.detours.stop();
+      this.detours = null;
+      this.state = 'live';
+      this._clearTimers();
+      const channel = this.channel;
+      this._later(() => channel && !channel.closed && channel.close(), 10000);
+      this.laneOld = lane;
+      const since = performance.now();
+      this.laneIdle = setInterval(() => {
+        if (!lane.carrying() && performance.now() - since > 3000) this._dropLane(lane);
+      }, 1000);
+      this.emit('unstable', false);
+      if (first) this.emit('phase', 'live');
+      else this.emit('lifted');
+    };
+    firstFrame(stream).then(go, go);
+  }
+
+  // The lane the session has left is closed: no file is on its way through it any more.
+  _dropLane(lane) {
+    if (this.laneOld !== lane) return;
+    this.laneOld = null;
+    clearInterval(this.laneIdle);
+    lane.close();
   }
 
   // An address the desk offered.
@@ -253,7 +423,7 @@ export class Viewer extends Emitter {
 
   // No path was found: say which of the usual reasons it was.
   _noRoute() {
-    this._fail('no-route', diagnose({ mine: this.mine, theirs: this.theirs, relay: this.relay }));
+    this._fail('no-route', this.deskLane ? 'lane' : 'old-desk');
   }
 
   _onControl(data) {
@@ -430,7 +600,7 @@ export class Viewer extends Emitter {
       const chosen = !!(target.dir || target.clip);
       if (this.state !== 'live' || !(chosen ? this.perms.manage : this.perms.files)) return resolve({ ok: false, reason: 'not-allowed' });
       const id = Math.random().toString(36).slice(2, 10);
-      const ch = this.pc.createDataChannel('file:' + id);
+      const ch = this._data('file:' + id);
       ch.binaryType = 'arraybuffer';
       ch.bufferedAmountLowThreshold = 1024 * 1024;
       let settled = false;
@@ -450,7 +620,7 @@ export class Viewer extends Emitter {
           for (let at = 0; at < piece.byteLength; at += FILE_CHUNK) {
             if (settled || ch.readyState !== 'open') return;
             ch.send(piece.subarray(at, at + FILE_CHUNK));
-            if (ch.bufferedAmount > 4 * 1024 * 1024) {
+            if (ch.bufferedAmount > (ch.highWater || 4 * 1024 * 1024)) {
               await new Promise((r) => ch.addEventListener('bufferedamountlow', r, { once: true }));
             }
           }
@@ -486,7 +656,7 @@ export class Viewer extends Emitter {
   download(remotePath, sink, onProgress = () => {}, signal = null) {
     return new Promise((resolve) => {
       if (this.state !== 'live' || !this.perms.manage) return resolve({ ok: false, reason: 'not-allowed' });
-      const ch = this.pc.createDataChannel('get:' + Math.random().toString(36).slice(2, 10));
+      const ch = this._data('get:' + Math.random().toString(36).slice(2, 10));
       ch.binaryType = 'arraybuffer';
       let size = -1;
       let got = 0;
@@ -539,7 +709,38 @@ export class Viewer extends Emitter {
   // delayMs adds up what can be measured here: half the round trip on the network, plus the
   // time a frame waits in the buffer and in the decoder. Capturing and encoding on the desk
   // and this screen's refresh come on top and are not in it.
+  // The same numbers for a session on the lane, counted here: there is no peer to ask.
+  _laneStats() {
+    const screen = this.screen;
+    if (!screen || this.state !== 'live') return null;
+    const now = performance.now();
+    const real = screen.canvas.width > 16;
+    const out = {
+      width: real ? screen.canvas.width : 0,
+      height: real ? screen.canvas.height : 0,
+      fps: 0,
+      frames: screen.frames,
+      kbps: 0,
+      rttMs: this.lane.rtt ? Math.round(this.lane.rtt) : null,
+      bufferMs: screen.frames ? Math.round(screen.decodeMs) : null,
+      delayMs: null,
+      route: 'meeting servers',
+      codec: screen.codec.toUpperCase(),
+      hardware: '',
+      soundPackets: 0,
+    };
+    const last = this.last;
+    if (last && now > last.at) {
+      out.kbps = Math.round(((screen.bytes - last.bytes) * 8) / (now - last.at));
+      out.fps = Math.round(((screen.frames - last.frames) * 1000) / (now - last.at));
+    }
+    if (out.rttMs != null) out.delayMs = Math.round(out.rttMs / 2) + (out.bufferMs || 0);
+    this.last = { bytes: screen.bytes, at: now, frames: screen.frames, processing: 0 };
+    return out;
+  }
+
   async stats() {
+    if (this.lane) return this._laneStats();
     if (!this.pc || this.state !== 'live') return null;
     const report = await this.pc.getStats();
     let inbound = null;
@@ -621,6 +822,18 @@ export class Viewer extends Emitter {
       pc.onconnectionstatechange = null;
       setTimeout(() => pc.close(), 120);
     }
+    if (this.fanShell) {
+      try {
+        this.fanShell.close();
+      } catch {}
+    }
+    if (this.screen) this.screen.close();
+    if (this.lane) this.lane.close(); // its last message carries the goodbye
+    this.screen = this.lane = null;
+    clearInterval(this.laneIdle);
+    if (this.laneOld) this.laneOld.close();
+    this.laneOld = this.peerStream = null;
+    this.lifting = false;
     if (this.channel && !this.channel.closed) this.channel.close();
     this.channel = this.ctl = this.ptr = this.fs = null;
     this.video.srcObject = null;
@@ -650,6 +863,26 @@ export class Viewer extends Emitter {
     }
     this._teardown();
   }
+}
+
+// Resolves when a stream's picture has its first frame, or after a moment if it never says.
+function firstFrame(stream) {
+  return new Promise((resolve) => {
+    if (!stream || !stream.getVideoTracks().length) return resolve();
+    const probe = document.createElement('video');
+    probe.muted = true;
+    probe.playsInline = true;
+    const done = () => {
+      clearTimeout(timer);
+      probe.onloadeddata = null;
+      probe.srcObject = null;
+      resolve();
+    };
+    const timer = setTimeout(done, 1500);
+    probe.onloadeddata = done;
+    probe.srcObject = stream;
+    probe.play().catch(() => {});
+  });
 }
 
 // Size and place the video so its box is exactly the picture (no letterbox inside it).
@@ -695,7 +928,7 @@ export const ERROR_TEXT = {
   impostor: ['Could not verify the desk', 'Something answered for that ID but did not prove it knows the password. Nothing was shared.'],
   declined: ['Declined', 'The person at that desk declined the connection'],
   'desk-busy': ['Desk unavailable', 'That desk is not accepting another connection right now'],
-  'no-route': ['No direct path to the desk', ROUTE_TEXT.unknown],
+  'no-route': ['Could not reach the desk', ROUTE_TEXT.unknown],
 };
 
 // Title and text for a failed attempt. A missing path comes with the reason that was found.

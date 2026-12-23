@@ -253,6 +253,7 @@ function renderSettings() {
   $('fixedSave').textContent = state.hasFixed ? 'Change password' : 'Set password';
   $('fixedRemove').hidden = !state.hasFixed;
   $('fixedPw').disabled = $('fixedSave').disabled = !state.canProtect;
+  renderRelay();
   $('about').textContent = `version ${state.version}  ·  ${state.online} of ${state.brokerCount} meeting servers connected`;
 }
 
@@ -275,25 +276,14 @@ for (const id of ['turnUrl', 'turnUser', 'turnPass']) {
 $('openFiles').addEventListener('click', () => perch.invoke('files:reveal'));
 $('openLog').addEventListener('click', () => perch.invoke('log:open'));
 
-// Ask the relay for an address the way a session would. Nothing is sent through it.
-async function testRelay() {
-  const state = $('turnState');
-  const say = (tone, text) => {
-    state.dataset.tone = tone;
-    state.textContent = text;
-  };
-  const urls = $('turnUrl').value.trim().split(/[\s,]+/).filter((u) => /^turns?:/i.test(u));
-  if (!urls.length) return say('bad', 'Enter an address that starts with turn: or turns:');
-  $('turnTest').disabled = true;
-  say('wait', 'Asking the relay');
+// Asks a relay for an address the way a session would. Nothing is sent through it.
+// Answers 'works', 'refused' (the relay said no to the user or password) or 'silent'.
+async function probeRelay(iceServers) {
   let found = false;
   let refused = false;
   let pc = null;
   try {
-    pc = new RTCPeerConnection({
-      iceServers: [{ urls, username: $('turnUser').value.trim(), credential: $('turnPass').value }],
-      iceTransportPolicy: 'relay',
-    });
+    pc = new RTCPeerConnection({ iceServers, iceTransportPolicy: 'relay' });
     const done = new Promise((resolve) => {
       pc.onicecandidate = (e) => {
         if (e.candidate && e.candidate.type === 'relay') found = true;
@@ -314,11 +304,105 @@ async function testRelay() {
     // an address the browser cannot read counts as "did not answer"
   }
   if (pc) pc.close();
+  return found ? 'works' : refused ? 'refused' : 'silent';
+}
+
+async function testRelay() {
+  const state = $('turnState');
+  const say = (tone, text) => {
+    state.dataset.tone = tone;
+    state.textContent = text;
+  };
+  const urls = $('turnUrl').value.trim().split(/[\s,]+/).filter((u) => /^turns?:/i.test(u));
+  if (!urls.length) return say('bad', 'Enter an address that starts with turn: or turns:');
+  $('turnTest').disabled = true;
+  say('wait', 'Asking the relay');
+  const got = await probeRelay([{ urls, username: $('turnUser').value.trim(), credential: $('turnPass').value }]);
   $('turnTest').disabled = false;
-  if (found) say('good', 'The relay works');
-  else say('bad', refused ? 'The relay answered, but refused this user or password' : 'The relay did not answer');
+  if (got === 'works') say('good', 'The relay works');
+  else say('bad', got === 'refused' ? 'The relay answered, but refused this user or password' : 'The relay did not answer');
 }
 $('turnTest').addEventListener('click', testRelay);
+
+// ---- the relay: Cloudflare's, with this desk's own key ----------------------------------
+
+let relayBusy = '';
+let relayNote = null; // { tone, text }: the answer to the last thing asked here
+
+function renderRelay() {
+  const r = state.relay || {};
+  $('relayForm').hidden = !!r.set;
+  $('relayTools').hidden = !r.set;
+  $('relayHelp').hidden = !!r.set;
+  $('relayBox').classList.toggle('is-on', !!r.set && !!r.ok);
+  $('relayId').disabled = $('relaySecret').disabled = $('relaySave').disabled = !state.canProtect || !!relayBusy;
+  $('relayTest').disabled = $('relayRemove').disabled = !!relayBusy;
+  let tone = '';
+  let text = '';
+  if (relayBusy) [tone, text] = ['wait', relayBusy];
+  else if (relayNote) ({ tone, text } = relayNote);
+  else if (r.set && r.why) [tone, text] = ['bad', `Key ${r.keyId} is saved, but the relay cannot be offered right now: ${r.why}`];
+  else if (r.set && r.ok) [tone, text] = ['good', `On: a session that finds no direct path keeps its full speed through the relay. Key ${r.keyId} is saved on this PC.`];
+  else if (r.set) [tone, text] = ['wait', `Key ${r.keyId} is saved. Asking Cloudflare.`];
+  else if (r.lost) [tone, text] = ['bad', 'The saved key cannot be read by this Windows account. Enter it again.'];
+  else if (!state.canProtect) [tone, text] = ['bad', 'Not available: this PC cannot store a key safely'];
+  const note = $('relayState');
+  note.textContent = text;
+  if (tone) note.dataset.tone = tone;
+  else delete note.dataset.tone;
+}
+
+// Cloudflare is asked for relay details, then the relay itself for an address.
+async function testCloudRelay() {
+  relayBusy = 'Asking Cloudflare';
+  relayNote = null;
+  renderRelay();
+  const result = await perch.invoke('relay:test').catch(() => ({ ok: false }));
+  let note = { tone: 'bad', text: (result && result.why) || 'Cloudflare could not be reached from this PC' };
+  if (result && result.ok) {
+    relayBusy = 'Asking the relay for an address';
+    renderRelay();
+    const got = await probeRelay(result.servers);
+    note =
+      got === 'works'
+        ? { tone: 'good', text: 'The relay works' }
+        : { tone: 'bad', text: got === 'refused' ? 'Cloudflare accepted the key, but its relay refused the details it gave' : 'Cloudflare accepted the key, but its relay did not answer from this network' };
+  }
+  relayBusy = '';
+  relayNote = note;
+  renderRelay();
+}
+
+$('relayForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (relayBusy) return;
+  relayBusy = 'Asking Cloudflare';
+  relayNote = null;
+  renderRelay();
+  const result = await perch.invoke('relay:set', { keyId: $('relayId').value, secret: $('relaySecret').value }).catch(() => null);
+  relayBusy = '';
+  if (!result || !result.ok) {
+    relayNote = { tone: 'bad', text: (result && result.error) || 'The key could not be saved' };
+    return renderRelay();
+  }
+  $('relayId').value = '';
+  $('relaySecret').value = '';
+  await testCloudRelay();
+});
+$('relayTest').addEventListener('click', () => !relayBusy && testCloudRelay());
+$('relayRemove').addEventListener('click', async () => {
+  if (relayBusy) return;
+  relayNote = null;
+  await perch.invoke('relay:remove');
+});
+$('relayOpen').addEventListener('click', () => perch.invoke('relay:open'));
+for (const id of ['relayId', 'relaySecret']) {
+  $(id).addEventListener('input', () => {
+    if (!relayNote) return;
+    relayNote = null;
+    renderRelay();
+  });
+}
 
 async function setFixed(password) {
   $('fixedError').textContent = '';

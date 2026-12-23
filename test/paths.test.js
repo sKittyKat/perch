@@ -150,8 +150,11 @@ test('the reason for a missing path is named', () => {
   assert.equal(diagnose({ mine: sameLine, theirs: desk, relay: true }), 'relay');
   assert.equal(diagnose({ mine: [null, ...sameLine], theirs: [...desk, null] }), 'same-line', 'unreadable candidates are skipped');
   for (const why of ['same-line', 'visitor-strict', 'desk-strict', 'visitor-blocked', 'desk-blocked', 'relay', 'unknown']) {
-    assert.ok(ROUTE_TEXT[why] && ROUTE_LOG[why], why + ' has words for the visitor and for the log');
+    assert.ok(ROUTE_LOG[why], why + ' has words for the log');
   }
+  // the visitor hears one of three things: a session with no direct path goes through the meeting servers
+  for (const why of ['old-desk', 'lane', 'unknown']) assert.ok(ROUTE_TEXT[why], why + ' has words for the visitor');
+  assert.ok(!Object.values(ROUTE_TEXT).some((text) => /relay/i.test(text)), 'nobody is told to set up a relay');
 });
 
 test('one socket seen outside under two addresses means the network changes ports', () => {

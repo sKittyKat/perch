@@ -8,6 +8,7 @@
 import { Transport } from '../shared/transport';
 import { normalizeDeskId } from '../shared/viewer-link';
 import { textChange } from '../shared/text-change';
+import { NET_SERVERS } from '../shared/netkind';
 import { Viewer, fitVideo, pointOf, errorText } from './lib/viewer';
 import { icon, hydrateIcons } from './lib/icons';
 
@@ -21,6 +22,7 @@ const PHASES = {
   checking: 'Checking the password',
   waiting: 'Waiting to be let in',
   opening: 'Opening the screen',
+  lane: 'Starting through the meeting servers',
 };
 const QUALITIES = [['fast', 'Fastest response'], ['balanced', 'Balanced'], ['sharp', 'Sharpest picture'], ['saver', 'Data saver']];
 const SPEEDS = [['slow', 'Slow', 0.8], ['normal', 'Normal', 1.4], ['fast', 'Fast', 2.2]];
@@ -84,12 +86,43 @@ transport.start();
 
 const video = $('video');
 const stage = $('stage');
+// A phone on mobile data often sits behind a network that hides the port it writes from. The
+// Android shell can then write to the desk's door from many ports at once (Fan.java); it
+// answers through window.perchFan.
+const fan = native && native.fanOpen
+  ? {
+      open: ({ ip, port, token, n, inner }) =>
+        new Promise((resolve) => {
+          const give = setTimeout(() => resolve({ ok: false }), 6000);
+          window.perchFan = (result) => {
+            clearTimeout(give);
+            resolve(result && typeof result === 'object' ? result : { ok: false });
+          };
+          native.fanOpen(String(ip), Number(port), String(token), Number(n), (inner || []).join(','));
+        }),
+      close: () => native.fanClose && native.fanClose(),
+      // what this phone's network does with its ports (NetCheck.java answers through window.perchNet)
+      probe: () =>
+        native.netCheck
+          ? new Promise((resolve) => {
+              const give = setTimeout(() => resolve(null), 3000);
+              window.perchNet = (rows) => {
+                clearTimeout(give);
+                resolve(Array.isArray(rows) ? rows : null);
+              };
+              native.netCheck(NET_SERVERS.join(','));
+            })
+          : null,
+    }
+  : null;
+
 const viewer = new Viewer({
   transport,
   video,
   name: (native && native.deviceName && native.deviceName()) || 'Phone',
   platform: 'android',
   addresses: () => (native && native.localAddresses ? String(native.localAddresses()).split(',').filter(Boolean) : []),
+  fan,
 });
 
 let current = null; // { deskId, password, remember }
@@ -245,7 +278,8 @@ function backHome(message) {
 viewer.on('phase', (phase) => {
   if (phase !== 'live') {
     $('overlayTitle').textContent = PHASES[phase] || PHASES.finding;
-    $('overlayText').textContent = phase === 'finding' ? 'Looking for desk ' + spaced(current.deskId) : '';
+    $('overlayText').textContent =
+      phase === 'finding' ? 'Looking for desk ' + spaced(current.deskId) : phase === 'lane' ? 'No direct path yet. The session starts this way and moves to a direct path when one opens' : '';
     return;
   }
   $('overlay').hidden = true;
@@ -254,8 +288,12 @@ viewer.on('phase', (phase) => {
   nativeSession(true);
   aim.x = aim.y = 0.5;
   pointerChanged();
-  toast(viewer.perms.control ? 'Connected to ' + (viewer.hostName || 'the desk') : 'Connected, view only');
+  if (viewer.via === 'lane') toast('Started through the meeting servers. The session moves to a direct path when one opens', 6000);
+  else toast(viewer.perms.control ? 'Connected to ' + (viewer.hostName || 'the desk') : 'Connected, view only');
 });
+
+// the session started through the meeting servers and has now moved up to a direct path
+viewer.on('lifted', () => toast('Direct path found: full speed, with sound', 5000));
 
 viewer.on('error', ({ code, detail }) => {
   const [title, text] = errorText(code, detail);
@@ -291,11 +329,11 @@ video.addEventListener('resize', layout);
 video.addEventListener('loadedmetadata', layout);
 
 let toastTimer = null;
-function toast(text) {
+function toast(text, ms = 2600) {
   $('toast').textContent = text;
   $('toast').hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => ($('toast').hidden = true), 2600);
+  toastTimer = setTimeout(() => ($('toast').hidden = true), ms);
 }
 
 // ---- pointer ---------------------------------------------------------------------------

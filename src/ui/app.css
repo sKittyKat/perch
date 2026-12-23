@@ -1009,7 +1009,8 @@ button.acc:hover {
   --row-b: var(--grey-b);
 }
 
-.setting:has(.switch input:checked) {
+.setting:has(.switch input:checked),
+.setting.is-on {
   --row-a: var(--teal-a);
   --row-b: var(--teal-b);
 }

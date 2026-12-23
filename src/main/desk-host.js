@@ -14,7 +14,11 @@ const input = require('./input-win');
 const winShell = require('./win-shell');
 const files = require('./files');
 const { newPassword } = require('./store');
-const { ROUTE_LOG, NAT_LOG, chooseOrder } = require('../shared/paths');
+const { ROUTE_LOG, NAT_LOG, chooseOrder, usesRelay } = require('../shared/paths');
+const crypto = require('crypto');
+const { laneKeys, laneTopics } = require('../shared/lane');
+const { sweepPorts, FAN_TOKEN, FAN_SOCKETS, SWEEP_PORTS, SWEEP_ROW } = require('./door');
+const { netKind, spanOf } = require('../shared/netkind');
 
 const INTRO_TIMEOUT_MS = 12000;
 const ASK_TIMEOUT_MS = 45000;
@@ -39,8 +43,12 @@ function appendLog(file, lines) {
   }
 }
 
+const LANE_PICTURES = ['vp9', 'vp8', 'jpeg']; // the kinds of picture a visitor may ask for on the lane
+
+const FAN_ROUNDS_MOST = 6; // two at once, the others half a minute apart beside a session on the meeting servers
+
 class DeskHost extends EventEmitter {
-  constructor({ store, transport, getWorker, iceServers, filesDir, testMode, dryInput, trashItem, setClipboardFiles, logFile, testDetour, nat, door, doorTest }) {
+  constructor({ store, transport, getWorker, iceServers, filesDir, testMode, dryInput, trashItem, setClipboardFiles, logFile, testDetour, nat, door, doorTest, relayOnly, relayWhy, laneNow, laneCodec, fanNow, fanLate }) {
     super();
     this.store = store;
     this.transport = transport;
@@ -51,6 +59,13 @@ class DeskHost extends EventEmitter {
     this.nat = nat || null; // how this PC's network treats a stranger (main/natcheck.js)
     this.makeDoor = door || null; // opens a port of this app's own for a session (main/door.js)
     this.doorTest = !!testMode && !!doorTest;
+    this.relayOnly = !!testMode && !!relayOnly; // self-test: nothing but the relay may carry the session
+    this.relayWhy = relayWhy || null; // why the relay that is set up could not be offered
+    // self-test: go through the meeting servers at once, and with this kind of picture only
+    this.fanNow = !!testMode && !!fanNow; // self-test: only a swept door lets the visitor in, and it is swept at once
+    this.laneNow = !!testMode && !!laneNow;
+    this.fanLate = !!testMode && !!fanLate; // self-test: the sweep waits until the session runs through the meeting servers
+    this.laneCodec = testMode && LANE_PICTURES.includes(laneCodec) ? laneCodec : '';
     this.ended = new Map(); // sid -> who it was, for an attempt that ended before its trace arrived
     this.filesDir = filesDir;
     this.testMode = !!testMode;
@@ -169,6 +184,11 @@ class DeskHost extends EventEmitter {
       session.name = String(m.name || 'Someone').slice(0, 60);
       session.platform = String(m.platform || '').slice(0, 20);
       session.visitorNat = Object.prototype.hasOwnProperty.call(NAT_LOG, m.nat) ? m.nat : '';
+      // a visitor that can take the session through the meeting servers names the pictures it can show
+      session.laneCodecs = Array.isArray(m.lane) ? LANE_PICTURES.filter((k) => m.lane.includes(k)) : [];
+      // ...and one that can write from many ports at once says so (see main/door.js, the sweep)
+      session.fanOK = m.fan === 1;
+      if (m.net) this._net(session, m.net);
       if (this.store.get('askFirst')) {
         session.state = 'asking';
         this.emit('changed');
@@ -183,9 +203,24 @@ class DeskHost extends EventEmitter {
       await this._start(session);
     } else if ((m.k === 'answer' || m.k === 'ice') && session.state !== 'pairing') {
       this._toWorker('host:signal', { sid: session.sid, msg: m });
+    } else if ((m.k === 'lane-ask' || m.k === 'fan-miss' || m.k === 'fan-ok') && (session.state === 'connecting' || session.lane)) {
+      this._toWorker('host:signal', { sid: session.sid, msg: { k: m.k } });
+    } else if (m.k === 'net' && (session.state !== 'live' || session.lane)) {
+      this._net(session, m.rows);
     } else if (m.k === 'bye') {
       this.end(session.sid, 'viewer-left');
     }
+  }
+
+  // What the visitor's app measured about its own network (see shared/netkind.js). A network
+  // that hides its ports is the kind the sweep is for, so the desk does not wait to find out.
+  _net(session, rows) {
+    if (session.visitorNet) return;
+    const net = netKind(rows);
+    if (!net) return;
+    session.visitorNet = net;
+    if (net.hides === true && !session.visitorNat) session.visitorNat = 'strict';
+    if (session.state === 'connecting' || session.lane) this._toWorker('host:signal', { sid: session.sid, msg: { k: 'net', hides: net.hides } });
   }
 
   _ask(session) {
@@ -211,9 +246,16 @@ class DeskHost extends EventEmitter {
 
   async _start(session) {
     session.state = 'connecting';
-    const info = this.nat ? await this.nat.readyInfo(4000).catch(() => null) : null;
+    // the relay's details are fetched while the network is being measured; both sides get the same list
+    const [info, iceServers] = await Promise.all([
+      this.nat ? this.nat.readyInfo(4000).catch(() => null) : null,
+      Promise.resolve().then(() => this.iceServers()).catch(() => []),
+    ]);
     if (!this.sessions.has(session.sid)) return;
+    session.relay = usesRelay(iceServers);
+    session.noRelay = session.relay ? '' : String((this.relayWhy && this.relayWhy()) || '').slice(0, 120);
     const nat = info ? info.kind : '';
+    session.reach = info ? Number(info.reach) || 0 : 0;
     let order = chooseOrder(nat, session.visitorNat);
     let door = null;
     // On a network that moves this PC's outside port when the visitor writes first, the desk
@@ -227,7 +269,7 @@ class DeskHost extends EventEmitter {
     } else if (this.makeDoor && nat === 'moves') {
       // a second try on a new port, should the first not get its outside address
       for (let attempt = 0; attempt < 2 && !door; attempt += 1) {
-        const opening = this.makeDoor({ hops: info.reach + 1, pretend: this.doorTest });
+        const opening = this.makeDoor({ hops: info.reach + 1, pretend: this.doorTest || this.relayOnly, fanOnly: this.fanNow });
         const opened = await opening.open().catch((err) => ({ ok: false, why: String((err && err.message) || err) }));
         if (!this.sessions.has(session.sid)) return opening.close();
         if (opened.ok) {
@@ -241,6 +283,11 @@ class DeskHost extends EventEmitter {
         }
       }
     }
+    // Where no direct path opens, the session goes through the meeting servers (shared/lane.js),
+    // sealed with keys of its own. The worker window gets what it needs for that up front.
+    const lane = session.laneCodecs && session.laneCodecs.length && !session.channel.closed
+      ? { codecs: session.laneCodecs, ...laneKeys(session.channel), ...laneTopics(session.channel), brokers: this.transport.urls, now: this.laneNow, codec: this.laneCodec }
+      : null;
     const displays = this.displays();
     const first = displays.find((d) => d.primary) || displays[0];
     session.state = 'connecting';
@@ -252,13 +299,15 @@ class DeskHost extends EventEmitter {
       displays,
       display: session.displayId,
       perms: this._perms(session),
-      iceServers: this.iceServers(),
+      iceServers,
+      lane: lane ? 1 : 0,
     });
     this._toWorker('host:start', {
       sid: session.sid,
       displayId: session.displayId,
       displays,
-      iceServers: this.iceServers(),
+      iceServers,
+      relayOnly: this.relayOnly,
       quality: this.store.get('quality'),
       sound: !!this.store.get('shareSound'),
       perms: this._perms(session),
@@ -266,6 +315,8 @@ class DeskHost extends EventEmitter {
       door,
       nat,
       visitorNat: session.visitorNat,
+      lane,
+      fan: session.fanOK && this.makeDoor ? { now: this.fanNow && !this.fanLate, late: this.fanLate } : null,
     });
     session.timer = setTimeout(() => {
       if (session.state === 'connecting') this.end(session.sid, 'timeout');
@@ -312,17 +363,65 @@ class DeskHost extends EventEmitter {
     return pending;
   }
 
+  // The visitor's network hides the port it will write from: the session's door is swept open
+  // for a few thousand ports of the visitor's address, and the visitor is told to write to the
+  // door from many ports at once. A session without a door gets one for this.
+  async fanSweep({ sid, ip, near }) {
+    const session = this.sessions.get(sid);
+    // also beside a session that runs through the meeting servers, which moves up when a round gets through
+    const trying = () => this.sessions.get(sid) === session && (session.state === 'connecting' || (session.state === 'live' && !!session.lane)) && !session.channel.closed;
+    if (!session || !trying() || !session.fanOK || !this.makeDoor) return { ok: false };
+    if ((session.fanRounds || 0) >= FAN_ROUNDS_MOST) return { ok: false };
+    session.fanRounds = (session.fanRounds || 0) + 1;
+    if (!session.door || typeof session.door.sweep !== 'function') {
+      const opening = this.makeDoor({ hops: session.reach > 0 ? session.reach + 1 : 0, pretend: this.doorTest, fanOnly: this.fanNow });
+      const opened = await opening.open().catch(() => ({ ok: false }));
+      if (!trying() || session.door || !opened.ok) {
+        opening.close();
+        if (!session.door || typeof session.door.sweep !== 'function') return { ok: false };
+      } else {
+        session.door = opening;
+        session.noDoor = '';
+      }
+    }
+    const door = session.door;
+    door.onFan = (hit) => this.sessions.get(sid) === session && this._toWorker('host:signal', { sid, msg: { k: 'fan-hit', ...hit } });
+    const token = crypto.randomBytes(FAN_TOKEN);
+    // Aimed with what the visitor's app measured, where it did: a network that hands its ports
+    // out in a row gets the ports ahead of the last one it was seen at, one that keeps them
+    // close together (a block of ports for each customer) gets that range, and one that uses a
+    // second outside address has part of the round spent there. Every round also opens ports
+    // picked at random, and a second round is not aimed at a range again.
+    const net = this.fanNow ? null : session.visitorNet;
+    const first = String(ip || '');
+    const second = (net && net.ips.find((a) => a !== first)) || '';
+    const count = second ? Math.round(SWEEP_PORTS * 0.6) : SWEEP_PORTS;
+    const seen = [...(Array.isArray(near) ? near.map(Number) : []), ...(net ? net.ports : [])];
+    const span = session.fanRounds === 1 && !this.fanNow ? spanOf(seen) : null;
+    const ports = net && net.row ? sweepPorts({ near: [Math.max(...net.ports)], ahead: SWEEP_ROW, count }) : sweepPorts({ near: seen.slice(-3), span, count });
+    const also = second ? { ip: second, ports: sweepPorts({ count }) } : null;
+    // A second round lets its packets live a little longer: on the way to some networks a
+    // provider translates addresses further out than the reach that was measured.
+    const hops = session.fanRounds > 1 && session.reach > 0 ? Math.min(session.reach + 3, 16) : undefined;
+    const swept = await door.sweep({ ip: first, ports, also, token, hops }).catch(() => ({ ok: false }));
+    if (!swept.ok || !trying()) return { ok: false };
+    session.channel.send({ k: 'fan', to: door.outside, token: token.toString('base64'), n: FAN_SOCKETS, round: session.fanRounds });
+    return { ok: true, ports: swept.ports, round: session.fanRounds, outside: door.outside.ip + ':' + door.outside.port };
+  }
+
   // One outside address of the visitor, to open the session's door for.
   doorPeer({ sid, ip, port, inner }) {
     const session = this.sessions.get(sid);
-    if (!session || !session.door) return { ok: false };
+    if (!session || !session.door || typeof session.door.peer !== 'function') return { ok: false };
     const where = inner && typeof inner === 'object' ? { address: String(inner.address || ''), port: Number(inner.port) } : null;
     return session.door.peer(String(ip || ''), Number(port), where).catch(() => ({ ok: false }));
   }
 
   onWorkerSignal({ sid, msg }) {
     const session = this.sessions.get(sid);
-    if (!session || !msg || (msg.k !== 'offer' && msg.k !== 'ice')) return;
+    if (!session || !msg) return;
+    if (msg.k === 'lane') return void session.channel.send({ k: 'lane' }); // the session moves onto the meeting servers
+    if (msg.k !== 'offer' && msg.k !== 'ice') return;
     if (this.testDetour) {
       // self-test: this desk keeps its own addresses to itself, so only a detour can connect
       if (msg.k === 'ice') return;
@@ -332,7 +431,7 @@ class DeskHost extends EventEmitter {
   }
 
   // What an attempt tried and how it ended, for the connection log on this PC.
-  onWorkerTrace({ sid, live, path: used, why, mine, theirs, detours, order, nat, visitorNat, hold, tried }) {
+  onWorkerTrace({ sid, live, lane, lifted, path: used, why, mine, theirs, detours, order, nat, visitorNat, hold, tried }) {
     const who = this.sessions.get(sid) || this.ended.get(sid);
     if (!who) return;
     this.ended.delete(sid);
@@ -340,31 +439,46 @@ class DeskHost extends EventEmitter {
     order = order === 'visitor' || order === 'door' ? order : 'desk';
     hold = hold && typeof hold === 'object' ? { held: Number(hold.held) || 0, after: Number(hold.after), by: String(hold.by || '') } : { held: 0, after: -1, by: '' };
     why = String(why || '');
-    const door = order === 'door' && who.door ? (typeof who.door.summary === 'function' ? who.door.summary() : who.door) : null;
+    const opened = who.door ? (typeof who.door.summary === 'function' ? who.door.summary() : who.door) : null;
+    const door = opened && (order === 'door' || opened.sweep) ? opened : null; // a door of the first hour, or one opened for a sweep
     const peers = door && Array.isArray(door.peers) ? door.peers : [];
+    const sweep = door && door.sweep ? door.sweep : null;
+    const sweptIn = !!sweep && peers.some((p) => p.fan && p.in > 0);
     // the door was open and still no path: say which half of the way failed
     if (!live && door && why === 'unknown' && peers.length) why = peers.some((p) => p.heardAfter >= 0) ? 'door-deaf' : 'door-quiet';
-    this.emit('trace', { live: !!live, why, detours, path: String(used || ''), order, nat: String(nat || ''), hold, door, noDoor: who.noDoor || '' });
+    const viaRelay = /(^| )relay /.test(String(used || ''));
+    lane = lane && typeof lane === 'object' ? { after: Number(lane.after) || 0 } : null;
+    lifted = lifted && typeof lifted === 'object' ? { after: Number(lifted.after) || 0 } : null;
+    this.emit('trace', { live: !!live, lane: !!lane, lifted: !!lifted, why, detours, path: String(used || ''), order, nat: String(nat || ''), hold, door, noDoor: who.noDoor || '', relay: !!who.relay, viaRelay, left: who.reason === 'viewer-left', net: who.visitorNet ? { hides: who.visitorNet.hides, row: who.visitorNet.row, ips: who.visitorNet.ips.length } : null });
     if (!this.logFile) return;
     const clean = (list, max = 12, width = 80) => (Array.isArray(list) ? list.slice(0, max).map((s) => String(s).slice(0, width)) : []);
     const head = `${stamp()}  ${who.name}${who.platform ? ' (' + who.platform + ')' : ''}  `;
-    const viaDoor = order === 'door' && /^door /.test(String(used || ''));
-    const first = order === 'door' ? (viaDoor ? "through this desk's own door" : used ? "this desk's own door was open and not needed" : "this desk's own door was open") : order === 'desk' ? 'this desk wrote first' : 'the visitor wrote first';
-    if (live) return appendLog(this.logFile, [head + 'connected: ' + (String(used || '').slice(0, 160) || 'path not known') + ', ' + first]);
+    const viaDoor = !!door && /^door /.test(String(used || ''));
+    const bySweep = viaDoor && sweptIn ? `through this desk's own door, which a sweep of ${sweep.ports} ports opened for a visitor whose network hides its port (round ${sweep.rounds})` : '';
+    const first = bySweep || (viaRelay ? 'through the relay server' : order === 'door' ? (viaDoor ? "through this desk's own door" : used ? "this desk's own door was open and not needed" : "this desk's own door was open") : order === 'desk' ? 'this desk wrote first' : 'the visitor wrote first');
+    const how = lifted ? `moved up from the meeting servers to a direct path after ${(lifted.after / 1000).toFixed(1)} s there: ` : 'connected: ';
+    if (live && !lane) return appendLog(this.logFile, [head + how + (String(used || '').slice(0, 160) || 'path not known') + ', ' + first]);
+    // a session the meeting servers carry: the log also says what the direct attempt tried
+    const carried = live
+      ? `connected: through ${String(used || 'the meeting servers').slice(0, 160)} for a start, because no direct path had opened after ${(lane.after / 1000).toFixed(1)} s: ${ROUTE_LOG[why] || ROUTE_LOG.unknown}`
+      : '';
     const lines = [
-      head + (who.reason === 'viewer-left' ? 'the visitor left before a path was found' : 'no path: ' + (ROUTE_LOG[why] || ROUTE_LOG.unknown)),
+      head + (carried || (who.reason === 'viewer-left' ? 'the visitor left before a path was found' : 'no path: ' + (ROUTE_LOG[why] || ROUTE_LOG.unknown))),
       '    this desk: ' + (clean(mine).join(', ') || 'no addresses'),
       '    visitor:   ' + (clean(theirs).join(', ') || 'no addresses'),
     ];
     if (who.reason !== 'viewer-left') {
       const kind = (k) => NAT_LOG[Object.prototype.hasOwnProperty.call(NAT_LOG, k) ? k : ''];
-      if (door) {
+      if (who.visitorNet) lines.push("    the visitor's network, as its app measured it: " + who.visitorNet.text);
+      const ownDoor = !!door && order === 'door'; // the door was there from the start, not opened for a sweep
+      const usual = peers.filter((p) => !p.fan);
+      if (ownDoor) {
         lines.push(`    order:     the visitor was to write first, to a door this desk opened at outside ${door.outside}; this desk's network ${kind(nat)}`);
-        for (const p of peers.slice(0, 6)) {
+        for (const p of usual.slice(0, 6)) {
           const heard = p.heardAfter >= 0 ? `heard from it after ${p.heardAfter} ms` : 'never heard from it';
           lines.push(`    outside ${p.address}: opened with ${p.knocks} short-lived packet${p.knocks === 1 ? '' : 's'}, ${heard}, passed on ${p.in} in and ${p.out} out`);
         }
-        if (!peers.length) lines.push('    the visitor named no outside address to open the door for');
+        if (!usual.length) lines.push('    the visitor named no outside address to open the door for');
       } else {
         lines.push(`    order:     ${first}; this desk's network ${kind(nat)}${visitorNat ? ", the visitor's " + kind(visitorNat) : ''}`);
         if (who.noDoor) lines.push('    this desk opened no door of its own: ' + who.noDoor);
@@ -374,11 +488,19 @@ class DeskHost extends EventEmitter {
               ? `    this desk kept its outside address back for ${hold.after} ms, until it had written to the visitor's`
               : hold.by === 'time'
                 ? `    this desk kept its outside address back for ${hold.after} ms, then stopped waiting for proof that it had written`
-                : '    this desk never named its outside address: the attempt ended first'
+                : live
+                  ? "    this desk had not named its outside address yet when the session started: it does so once it has written to the visitor's"
+                  : '    this desk never named its outside address: the attempt ended first'
           );
         }
       }
+      if (sweep) {
+        lines.push(`    sweep:     ${ownDoor ? 'the door' : 'a door at outside ' + door.outside} was opened for ${sweep.ports} ports of the visitor's address in ${sweep.rounds} round${sweep.rounds === 1 ? '' : 's'} (${(sweep.hops || []).map((h) => (h ? 'hop limit ' + h : 'sent in full')).join(', then ')}); ${sweep.hits ? sweep.hits + " of the visitor's ports got in" : "none of the visitor's ports came out on one of them"}`);
+        for (const p of peers.filter((q) => q.fan).slice(0, 3)) lines.push(`    outside ${p.address}: one of the visitor's many ports, let in by the sweep, passed on ${p.in} in and ${p.out} out`);
+      }
       for (const t of clean(tried, 6, 160)) lines.push('    ' + t);
+      lines.push(who.relay ? '    relay:     one was offered to both sides, and it did not carry the session either' : '    relay:     none was offered: ' + (who.noRelay || 'none is set up on this desk'));
+      if (lane && !live) lines.push('    meeting servers: the session was moved onto them and did not start there either');
     }
     if (detours > 0) lines.push(`    also tried the visitor's port at ${detours} address${detours === 1 ? '' : 'es'} near this PC`);
     appendLog(this.logFile, lines);
@@ -388,11 +510,29 @@ class DeskHost extends EventEmitter {
     const session = this.sessions.get(sid);
     if (!session) return;
     if (displayId) session.displayId = String(displayId);
+    if (state === 'lane') {
+      // no direct path: the session goes through the meeting servers and gets time to start there
+      session.lane = true;
+      clearTimeout(session.timer);
+      session.timer = setTimeout(() => {
+        if (session.state === 'connecting') this.end(sid, 'timeout');
+      }, 30000);
+      return; // its door stays: the direct attempt goes on beside the session
+    }
+    if (state === 'direct') {
+      // the direct path opened: the session has moved up from the meeting servers
+      session.lane = false;
+      session.lifted = true;
+      setTimeout(() => session.channel.close(), 15000); // pairing channel is no longer needed
+      this.emit('changed');
+      return;
+    }
     if (state === 'live' && session.state !== 'live') {
       clearTimeout(session.timer);
       session.state = 'live';
       session.since = Date.now();
-      setTimeout(() => session.channel.close(), 15000); // pairing channel is no longer needed
+      // the pairing channel is no longer needed, except by a direct attempt that goes on beside the session
+      if (!session.lane) setTimeout(() => session.channel.close(), 15000);
       this._liveChanged();
       this.emit('session-live', session);
     } else if (state === 'ended') {
@@ -728,11 +868,12 @@ class DeskHost extends EventEmitter {
     this.transfers.closeAll(sid + ':');
     for (const key of [...this.inbox]) if (key.startsWith(sid + ':')) this.inbox.delete(key);
     // the session's door closes with it; what passed through is kept for the log
-    const door = session.door ? session.door.summary() : null;
-    if (session.door) session.door.close();
+    const open = !!session.door && typeof session.door.close === 'function';
+    const door = open ? session.door.summary() : session.door || null;
+    if (open) session.door.close();
     if (door && this.testMode) this.emit('door', door);
     if (session.state === 'connecting') {
-      this.ended.set(sid, { name: session.name, platform: session.platform, reason, door, noDoor: session.noDoor });
+      this.ended.set(sid, { name: session.name, platform: session.platform, reason, door, noDoor: session.noDoor, relay: session.relay, noRelay: session.noRelay, lane: !!session.lane, visitorNet: session.visitorNet || null });
       setTimeout(() => this.ended.delete(sid), 5000);
     }
     this._toWorker('host:end', { sid, reason });

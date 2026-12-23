@@ -11,8 +11,8 @@ the middle.
 
 ### On the PC you want to reach
 
-1. Download `Perch-Setup-1.1.8.exe` (installs for your Windows user) or
-   `Perch-Portable-1.1.8.exe` (runs without installing) from the
+1. Download `Perch-Setup-1.1.9.exe` (installs for your Windows user) or
+   `Perch-Portable-1.1.9.exe` (runs without installing) from the
    [latest release](https://github.com/sKittyKat/perch/releases/latest) and run it.
    If you built Perch yourself, both are in `dist/`.
    The files are not code-signed, so Windows shows "Windows protected your PC" the first
@@ -58,7 +58,7 @@ visitor can only send files to `Downloads\Perch`.
 
 ### From an Android phone
 
-Download `Perch-Android-1.1.8.apk` from the
+Download `Perch-Android-1.1.9.apk` from the
 [latest release](https://github.com/sKittyKat/perch/releases/latest) on the phone, or copy it
 there (USB cable, your cloud drive, a message to yourself), and open it. Android asks once whether the app you opened it with may install
 apps, and may add that it does not recognise the developer; allow both. It needs Android 8 or
@@ -130,7 +130,8 @@ Open **Settings** on that PC before you leave (the four pills on the left jump t
 There is no Perch server. To meet, the two apps pass a few short messages through free public
 MQTT brokers (`broker.emqx.io`, `broker.hivemq.com`, `test.mosquitto.org`); every message goes
 to all of them, so one being down does not matter. Once they have met, the session runs
-directly between the two devices and the brokers are no longer involved.
+directly between the two devices and the brokers are no longer involved. (The one exception,
+two networks that allow no direct connection at all, is described below.)
 
 Those brokers are public test services run by other companies, with no promise of being up.
 If you would rather not depend on them, run your own broker (Mosquitto with WebSockets, for
@@ -148,9 +149,8 @@ A session runs straight between the two devices. Perch finds that path in these 
   that is the visitor's router lets the session through. Perch only does this when both
   sides reach the internet through the same address; a visitor from elsewhere never causes a
   packet to another device on your network.
-- **On different networks**, such as a phone on mobile data reaching a PC at home, as long as
-  neither network gives every connection a different outside address. Most home connections
-  do not; some mobile carriers and office networks do.
+- **On different networks**, such as a phone on mobile data reaching a PC at home. How that
+  works depends on what the two networks do, and Perch has a way for each kind; they follow.
 
 On different networks the order matters. Many internet providers put several customers
 behind one address, and some of those networks change a device's outside port when the other
@@ -171,8 +171,33 @@ the door's address and writes to it; its own network sees it writing first, the 
 let it in, and only then does the desk answer. The door passes the session's packets on
 unchanged, still encrypted end to end. The desk uses it whenever its network is of the kind
 that moves its outside port; how many hops the opening packet needs is part of the
-measurement above. Only a network that gives every connection a different outside port is
-beyond it, and needs a relay.
+measurement above.
+
+A third kind of network **hides the port** a device writes from: it gives every destination
+a different, random outside port, so nobody can tell the desk where the visitor's packets
+will come from. Many mobile carriers work this way. For such a visitor the desk **sweeps the
+door open**: within about a second it sends those short-lived packets to some 2,000 ports of
+the visitor's address at once, and the visitor's app writes to the door from 256 ports of its
+own. Each of the visitor's ports comes out on a random port; the chance that at least one of
+the 256 lands on one of the 2,000 is 99.9 %, the same sum as the birthday paradox. That
+packet gets in, the door answers on it, and the session runs over that port, directly and at
+full speed. If a round misses, a second follows with fresh ports and packets that live a few
+hops longer. The desk decides this by itself, within a second or two of a visitor calling
+when nothing comes back the ordinary way; nobody sets anything up. Both the Windows app and
+the Android app can be the visitor here.
+
+Nobody waits for the sweep. While it runs, the session has already started another way (see
+the next section), and up to four more rounds follow half a minute apart for as long as the
+session has no direct path. A visitor whose provider uses many outside addresses is reached
+by one of those later rounds.
+
+So that the desk does not have to guess, the visitor's app **measures its own network** while
+it calls: three of its ports each ask the two address-echo servers the session uses anyway
+(Google's and Cloudflare's) where they are seen. That takes about a tenth of a second. If the
+same port comes out differently towards the two servers, the network hides its ports and the
+desk sweeps at once instead of waiting. If the ports were handed out in a row, the sweep
+covers the thousand ports after the last one; if the network uses two outside addresses, the
+round is shared between them. What was measured stands in the desk's log.
 
 The opening packets leave from the door's own port, so to Windows Firewall what the visitor
 sends is a reply like any other: Perch needs no firewall permission for this and Windows does
@@ -180,23 +205,56 @@ not ask for one. If the number of hops could not be measured (no server answered
 desk does not settle for that: it measures again when the next visitor calls. When a desk did
 have to go without its door, the connection log says so and why.
 
-It finds none when the two devices are kept apart on purpose (a guest Wi-Fi, or "client
-isolation" switched on in the router), when both sit behind separate routers that share one
-internet connection, or when a network changes its outside address per connection. Perch then
-says which of these it was, on the visitor's screen and in the desk's log
-(**Settings → Network → Connection log**, a text file kept on the PC only). The log also
-says which side wrote first, what kind of network the desk found itself on, and how often it
-wrote to the visitor's outside address and heard back.
+What the desk tried, and what came of it, is in its log (**Settings → Network → Connection
+log**, a text file kept on the PC only): which side wrote first, what kind of network the
+desk found itself on, how often it wrote to the visitor's outside address and heard back,
+what the visitor's app measured about its network, how many ports a sweep opened and whether
+one of the visitor's got in.
 
-The cure for all of them is a relay: a server both sides can reach, which passes the
-traffic on. Traffic through a relay is still encrypted end to end, so the relay sees only who
-talks to whom and how much. Perch has no relay of its own, and the free public ones that
-needed no account have closed. You can use any TURN service (several, such as Metered, have a
-free plan at the time of writing) or run [coturn](https://github.com/coturn/coturn) on a
-server of your own. Enter its address, user and password under
-**Settings → Network → Relay server** on the desk being reached, press **Test**, and visitors
-pick it up automatically. A relay that listens on port 443 also gets through networks that
-block everything else.
+### The session starts at once and moves up to the direct path
+
+A direct path that needs the door or a sweep takes a few seconds to open, and some pairs of
+networks never give one. Perch does not make anyone wait for that. If no direct path is up
+0.7 seconds after the visitor answered (1.5 seconds when the desk has already heard from the
+visitor's address), the session starts **through the meeting servers**, the same ones the two
+apps met on. The direct attempt and the sweeps go on beside it.
+
+The moment a direct path opens, the session **moves up to it by itself**: the picture changes
+over when the direct one has its first frame, so the screen never goes dark; sound comes on;
+pointer, keyboard, clipboard and files use the direct path from then on. A file that was on
+its way keeps the channel it started on and finishes there, and only then is the way through
+the meeting servers closed. The visitor's screen says when it happens, and the desk's log
+tells both halves: that the session started through the meeting servers, and after how many
+seconds it moved up and over which path.
+
+Everything on that way is sealed with keys only the two devices hold (AES-256-GCM, with keys
+derived from the pairing), so the servers pass on bytes they cannot read. Because those
+servers are free and shared, Perch keeps to a polite pace there: one server at a time, at most
+eight messages a second, at most 1.5 Mbit/s. That is enough for a 1280-pixel picture at up to
+eight pictures a second, the pointer, the keyboard, the clipboard and files, with about a
+quarter of a second of delay each way. Sound is left out on that way. A click or a key leaves
+the moment it happens, and a picture is encoded only when it can be sent at once, so nothing
+queues up.
+
+A direct path is always preferred: the meeting servers carry a session only until one opens,
+and for the whole session only where two networks never give one.
+
+### A relay, if you want one
+
+A relay is a server both sides can reach, which passes the traffic on, still encrypted end to
+end. Perch does not need one. Where it helps is the case above: with a relay, a session that
+finds no direct path keeps its full speed and its sound instead of taking the slower way.
+
+Perch can use Cloudflare's relay with a key from your own Cloudflare account (at the time of
+writing 1,000 GB a month are free, and it also answers on port 443, which every network leaves
+open): create a TURN key under **Realtime → TURN Server** at Cloudflare and paste its key ID
+and secret into **Settings → Network → Relay (optional)** on the desk. The key stays on the
+PC, protected by Windows; for each session the desk asks Cloudflare for a user and password
+that work for two days, and only those go to the visitor, after the visitor has proved the
+desk's password. Visitors set up nothing.
+
+If you would rather run a relay yourself, such as [coturn](https://github.com/coturn/coturn),
+enter its address, user and password under **Your own relay server** in the same place.
 
 ## Limits
 
@@ -214,6 +272,16 @@ block everything else.
   started with "Run as administrator".
 - **The desk side is Windows only.** The Android app connects to a desk; it cannot be one.
 - **Up to four visitors** can be connected to one desk at a time.
+- **Both sides need version 1.1.9 or newer** for the sweep, for the start through the meeting
+  servers and for moving up to the direct path. An older desk or visitor still connects
+  wherever it did before.
+- **The sweep covers a visitor on a port-hiding network.** A desk that sits on such a network
+  itself (a PC tethered to a phone, for example) is reached through the meeting servers.
+- **Through the meeting servers the picture is slower** (up to eight pictures a second, about
+  a quarter of a second of delay each way) and there is no sound, until the session moves up
+  to a direct path. A network that lets a device
+  onto the web but blocks the meeting servers' ports (8084, 8884, 8081) is out of reach
+  without a relay.
 - **Not code-signed**, so Windows and Android warn before the first install.
 - **The Android app has not been tried on a physical phone.** Version 1.0 was tested in an
   Android 15 emulator: it connected over the public brokers, showed the desk, survived
@@ -221,7 +289,10 @@ block everything else.
   correctly. Two-finger scroll, pinch and double-tap-drag could not be exercised there, and a
   plugged-in keyboard was only simulated. What version 1.1 added to the phone (the new look,
   trackpad mode, the mouse buttons, a plugged-in mouse) was tested with the phone page running
-  on a PC, not in the emulator or on a phone.
+  on a PC, not in the emulator or on a phone. The same goes for version 1.1.9: the phone's
+  part of the sweep (Fan.java) and its network measurement (NetCheck.java) were run on a PC
+  against the real door and real servers, and the way through the meeting servers and the move
+  up to a direct path with the visitor's page on a PC.
 
 ## Build it yourself
 

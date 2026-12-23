@@ -13,7 +13,8 @@ const INVOKE = new Set([
   'local:places', 'local:list', 'local:mkdir', 'local:rename', 'local:trash', 'local:reveal',
   'local:read-open', 'local:read', 'local:write-open', 'local:write-close',
   'local:clip-read', 'local:clip-begin', 'local:clip-commit', 'local:describe', 'test:shot',
-  'net:detours', 'net:nat', 'door:peer', 'log:open',
+  'net:detours', 'net:nat', 'door:peer', 'log:open', 'fan:sweep', 'fan:open', 'fan:close', 'fan:probe',
+  'relay:set', 'relay:remove', 'relay:test', 'relay:open',
 ]);
 const SEND = new Set([
   'host:signal', 'host:state', 'host:trace', 'host:input', 'host:file-chunk', 'host:read-close', 'test:report',

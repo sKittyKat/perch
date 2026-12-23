@@ -73,7 +73,7 @@
         </button>
         <button class="acc acc-head" type="button" data-go="setNet">
           <i data-icon="globe"></i>
-          <span class="acc-title"><b>Network</b><span>3 settings</span></span>
+          <span class="acc-title"><b>Network</b><span>4 settings</span></span>
           <i data-icon="chevron-right"></i>
         </button>
       </nav>
@@ -135,7 +135,7 @@
       </button>
       <button class="acc acc-head" type="button" data-go="setNet">
         <i data-icon="globe"></i>
-        <span class="acc-title"><b>Network</b><span>3 settings</span></span>
+        <span class="acc-title"><b>Network</b><span>4 settings</span></span>
         <i data-icon="chevron-right"></i>
       </button>
     </nav>
@@ -240,9 +240,24 @@
             <span class="note">Two desks find each other through free public MQTT servers, which only ever see encrypted messages. To use your own, list one address per line on every device. Empty uses the built-in ones.</span>
             <div class="control"><textarea id="brokersInput" rows="3" spellcheck="false" aria-label="Meeting servers"></textarea></div>
           </div>
+          <div class="setting stack" id="relayBox">
+            <b>Relay (optional)</b>
+            <span class="note">This desk can be reached from any network without it. Where two networks refuse every direct connection, the session takes a slower way through the meeting servers; with a relay it keeps its full speed there too. Perch can use Cloudflare's relay, free for 1,000 GB a month, with a TURN key from your own Cloudflare account. The key stays on this PC, and visitors set up nothing.</span>
+            <form class="control" id="relayForm">
+              <input type="text" id="relayId" placeholder="TURN key ID" spellcheck="false" autocomplete="off" aria-label="TURN key ID">
+              <input type="password" id="relaySecret" placeholder="Secret" autocomplete="off" aria-label="TURN key secret">
+              <button class="btn btn-small" type="submit" id="relaySave">Turn on</button>
+            </form>
+            <div class="control" id="relayTools" hidden>
+              <button class="btn btn-small" type="button" id="relayTest">Test</button>
+              <button class="btn btn-small" type="button" id="relayRemove">Remove the key</button>
+            </div>
+            <span class="note" id="relayState" role="status"></span>
+            <span class="note" id="relayHelp"><button class="link" type="button" id="relayOpen">Open the TURN keys page at Cloudflare</button></span>
+          </div>
           <div class="setting stack">
-            <b>Relay server</b>
-            <span class="note">Only needed when two networks refuse a direct connection. Enter a TURN server here on the desk being reached; visitors pick it up automatically. Several addresses can go in the first box, separated by spaces.</span>
+            <b>Your own relay server</b>
+            <span class="note">Optional. A TURN server you run or rent, offered to visitors next to the relay above. Several addresses can go in the first box, separated by spaces.</span>
             <div class="control">
               <input type="text" id="turnUrl" placeholder="turn:host:3478" spellcheck="false" aria-label="Relay address">
               <input type="text" id="turnUser" placeholder="User" spellcheck="false" aria-label="Relay user">

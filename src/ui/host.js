@@ -1,7 +1,12 @@
 // Hidden worker page on the desk being reached. It captures the chosen screen, sends it to
 // the visitor over an encrypted peer-to-peer connection, and passes what the visitor does
 // (pointer, keys, clipboard, files) to the main process, which decides whether to act on it.
+// Where the two networks refuse every direct connection, the same session goes through the
+// meeting servers instead (shared/lane.js): slower, without sound, but from any network.
 
+import { Lane } from '../shared/lane';
+import { Transport } from '../shared/transport';
+import { ScreenSender } from './lib/lane-video';
 import { parseCandidate, Detours, Handover, Doorway, withoutOutside, takeFar, isPublicV4, isV4, describeCandidate, diagnose, usesRelay } from '../shared/paths';
 
 const perch = window.perch;
@@ -18,6 +23,24 @@ const qualityName = (name) => (name === 'smooth' ? 'fast' : QUALITY[name] ? name
 const CODEC_ORDER = ['video/H264', 'video/VP8', 'video/VP9', 'video/AV1'];
 const INPUT_TYPES = new Set(['mm', 'mb', 'mw', 'k', 'txt', 'chord', 'release', 'act', 'clip', 'curpos']);
 const FILE_CHUNK = 60 * 1024;
+// When a session stops waiting for a direct path and goes through the meeting servers, counted
+// from the visitor's answer. A direct path that works shows a sign of life within a second or two.
+const LANE_GRACE_MS = 700; // no direct path this soon after the answer: start through the meeting servers
+const LANE_NEAR_MS = 1500; // something has come back from the visitor: a direct path is close, it gets this long
+const LANE_RELAY_MS = 3000; // a relay is set up: it gets this long to carry the session
+const LANE_UNANSWERED_MS = 8000; // the visitor never answered the offer
+const LANE_NOTE_MS = 2500; // the log entry about such a start waits this long, to say what the direct attempt went on to try
+// Before that, a visitor whose network hides the port it writes from gets the door swept open
+// (main/door.js): that gives a direct path at full speed where the meeting servers give a slow one.
+const FAN_CERTAIN_MS = 800; // the visitor's network gives every destination its own port: no use waiting
+const FAN_QUIET_MS = 2500; // nothing has come back from any of the visitor's addresses
+const FAN_ROUND_MS = 4500; // a round that let none of the visitor's ports in by then has failed
+const FAN_LIVE_MS = 6000; // a port got in: the connection has this long to come up over it
+const FAN_ROUNDS = 2;
+// With the session running through the meeting servers nobody is waiting, so the sweeps go on:
+const FAN_ROUNDS_LANE = 6;
+const FAN_LATER_MS = 30000; // apart, so that this PC's router is never kept busy with them
+const FAN_ANYWAY_MS = 6000; // this long on the meeting servers: sweep, whatever has been heard
 
 // Screen captures are asked for one at a time, because the main process hands out the
 // "which screen" answer for exactly one request.
@@ -43,6 +66,220 @@ function capture(sid, displayId, sound) {
 
 function tell(s, message) {
   if (s.ctl.readyState === 'open') s.ctl.send(JSON.stringify(message));
+}
+
+// What the visitor is told it may do. Sound does not travel through the meeting servers.
+const shown = (s) => (s.lane ? { ...s.perms, sound: false } : s.perms);
+
+function hello(s) {
+  tell(s, { t: 'hello', displays: s.displays, display: s.displayId, perms: shown(s), quality: s.quality });
+}
+
+function wire(s) {
+  const ctl = s.ctl;
+  // the connection's own channel opening under a session on the meeting servers is the direct path arriving
+  ctl.onopen = () => (s.ctl === ctl ? hello(s) : lift(s));
+  s.ctl.onmessage = (e) => onControl(s, e.data);
+  s.ptr.onmessage = (e) => onControl(s, e.data);
+  s.fs.onmessage = (e) => onFiles(s, e.data);
+}
+
+function fileChannel(s, channel) {
+  if (channel.label.startsWith('file:')) receiveFile(s, channel);
+  else if (channel.label.startsWith('get:')) sendFile(s, channel);
+}
+
+// Sessions on the lane share one set of connections to the meeting servers, kept only while
+// such a session runs.
+let laneServers = null;
+let laneUsers = 0;
+function laneLink(urls) {
+  if (!laneServers) {
+    laneServers = new Transport({ urls });
+    laneServers.start();
+  }
+  laneUsers += 1;
+  return laneServers;
+}
+function laneDone() {
+  laneUsers -= 1;
+  if (laneUsers > 0 || !laneServers) return;
+  const servers = laneServers;
+  laneServers = null;
+  laneUsers = 0;
+  setTimeout(() => servers.stop(), 800); // after the goodbye has left
+}
+
+// The visitor's outside address, and the ports it was seen at there.
+function fanTarget(s) {
+  if (s.door && s.door.test) return { ip: s.door.local, ports: [] }; // self-test: the visitor is on this PC
+  const far = s.theirs.filter((c) => c && c.type === 'srflx' && c.protocol === 'udp' && isPublicV4(c.address));
+  if (!far.length) return null;
+  return { ip: far[0].address, ports: far.filter((c) => c.address === far[0].address).map((c) => c.port) };
+}
+
+// Whether the door should be swept open for the visitor now.
+function fanDue(s) {
+  const f = s.fan;
+  const now = performance.now();
+  if (!s.fanInfo || (s.live && !s.lane) || !s.remoteSet || f.busy || f.off || f.rounds >= (s.lane ? FAN_ROUNDS_LANE : FAN_ROUNDS) || !fanTarget(s)) return false;
+  // self-test: only once the session has run through the meeting servers for a while
+  if (s.fanInfo.late) return !!s.lane && s.live && now - s.laneLiveAt > 4000;
+  if (f.rounds >= FAN_ROUNDS) return now - f.lastAt > FAN_LATER_MS;
+  if (s.fanInfo.now || f.rounds > 0) return true; // a round that missed is followed by another at once
+  if (s.relay) return false;
+  if (s.lane && now - s.laneAt > FAN_ANYWAY_MS) return true;
+  if ([...s.pairs.values()].some((r) => r.answered > 0 || r.heard > 0)) return false;
+  const waited = now - s.answeredAt;
+  if (waited > FAN_QUIET_MS) return true;
+  if (waited < FAN_CERTAIN_MS) return false;
+  return s.visitorNat === 'strict' || diagnose({ mine: s.theirs, theirs: s.mine }) === 'visitor-strict';
+}
+
+// One round: the desk opens its side for a few thousand ports of the visitor's address, then
+// the visitor writes to the door from a few hundred ports of its own.
+async function startFan(s) {
+  const f = s.fan;
+  const target = fanTarget(s);
+  f.busy = true;
+  f.rounds += 1;
+  if (f.rounds === 1) f.after = Math.round(performance.now() - s.answeredAt);
+  f.lastAt = performance.now();
+  const r = await perch.invoke('fan:sweep', { sid: s.sid, ip: target.ip, near: target.ports }).catch(() => null);
+  if (sessions.get(s.sid) !== s || (s.live && !s.lane)) return;
+  if (!r || !r.ok) {
+    f.busy = false;
+    f.off = true; // this desk cannot sweep
+    return;
+  }
+  f.ports += r.ports;
+  f.outside = String(r.outside || '');
+  clearTimeout(f.timer);
+  f.timer = setTimeout(() => (f.busy = false), FAN_ROUND_MS);
+}
+
+// One of the visitor's ports got in at the door: a local port of the door stands for it, and
+// the connection is told that the visitor lives there.
+function onFanHit(s, { ip, port, address, local }) {
+  local = Number(local);
+  if ((s.live && !s.lane) || !Number.isInteger(local) || !isV4(address)) return;
+  const f = s.fan;
+  f.hits += 1;
+  f.peers.set(local, ip + ':' + port);
+  clearTimeout(f.timer);
+  f.timer = setTimeout(() => (f.busy = false), FAN_LIVE_MS);
+  const mid = (/^a=mid:(\S+)/m.exec((s.pc.localDescription && s.pc.localDescription.sdp) || '') || [])[1] || '0';
+  s.pc.addIceCandidate({ candidate: `candidate:4078 1 udp 2122260223 ${address} ${local} typ host`, sdpMid: mid, sdpMLineIndex: 0 }).catch(() => {});
+}
+
+// Whether it is time to start through the meeting servers. Nobody waits for the direct path
+// any more: its attempt goes on beside the session, which moves up when it opens.
+function laneDue(s) {
+  const now = performance.now();
+  if (s.laneInfo.now || s.laneAsked) return true;
+  if (!s.remoteSet) return now - s.offeredAt > LANE_UNANSWERED_MS;
+  const waited = now - s.answeredAt;
+  if (s.relay) return waited > LANE_RELAY_MS;
+  const near = [...s.pairs.values()].some((r) => r.answered > 0 || r.heard > 0);
+  return waited > (near ? LANE_NEAR_MS : LANE_GRACE_MS);
+}
+
+// No direct path yet: the session starts through the meeting servers. The picture is encoded
+// here and everything else keeps its channels, which the lane provides under the same names.
+// The connection stays as it is: its attempt and the sweeps go on, and the session moves up
+// to the direct path when one opens (see lift).
+function goLane(s) {
+  if (s.lane || s.lifted || s.live || !s.laneInfo || !s.stream || sessions.get(s.sid) !== s) return false;
+  const info = s.laneInfo;
+  clearTimeout(s.lostTimer);
+  clearInterval(s.pairTimer);
+  // what the direct attempt had tried by now, for the log
+  s.direct = { why: diagnose({ mine: s.theirs, theirs: s.mine, relay: s.relay }), after: Math.round(performance.now() - s.startedAt) };
+  s.laneAt = performance.now();
+  perch.send('host:signal', { sid: s.sid, msg: { k: 'lane' } });
+  perch.send('host:state', { sid: s.sid, state: 'lane' });
+  const lane = (s.lane = new Lane({
+    transport: s.laneLink || (s.laneLink = laneLink(info.brokers)),
+    sendTopic: info.sendTopic,
+    recvTopic: info.recvTopic,
+    sendKey: info.sendKey,
+    recvKey: info.recvKey,
+    lead: true,
+  }));
+  s.ctl = lane.channel('ctl');
+  s.ptr = lane.channel('ptr', { loose: true });
+  s.fs = lane.channel('fs');
+  wire(s);
+  lane.on('channel', (channel) => fileChannel(s, channel));
+  lane.on('open', () => {
+    if (s.lane !== lane || s.live || sessions.get(s.sid) !== s) return;
+    s.live = true;
+    s.laneLiveAt = performance.now();
+    perch.send('host:state', { sid: s.sid, state: 'live', displayId: s.displayId });
+    const name = 'the meeting server ' + (lane.lineName() || 'of this session');
+    // written once, a moment later or when the session moves up or ends, whichever is first
+    s.laneNote = () => {
+      clearTimeout(s.laneNoteTimer);
+      s.laneNote = null;
+      trace(s, name, [...s.pairs.values()], 'lane');
+    };
+    s.laneNoteTimer = setTimeout(() => notePairs(s).then(() => s.laneNote && s.laneNote(), () => s.laneNote && s.laneNote()), LANE_NOTE_MS);
+  });
+  // once the session has moved up, the lane closing only means its last file is through
+  const gone = () => (s.lane === lane ? end(s.sid, true) : dropLane(s, lane));
+  lane.on('bye', gone);
+  lane.on('lost', gone);
+  s.laneTrack = (s.videoSender && s.videoSender.track) || s.stream.getVideoTracks()[0];
+  s.sender = new ScreenSender({ lane, track: s.laneTrack, codecs: info.codecs, quality: s.quality, force: info.codec });
+  lane.start();
+  return true;
+}
+
+// A direct path opened under a session that runs through the meeting servers: picture, sound
+// and channels move over to it. A file on its way keeps the channel it started on, so the
+// lane stays until the last of them is through.
+function lift(s) {
+  const lane = s.lane;
+  if (!lane || sessions.get(s.sid) !== s || s.pc.connectionState !== 'connected' || s.own.ctl.readyState !== 'open') return;
+  const seen = s.live; // the visitor already has a picture, from the meeting servers
+  clearInterval(s.laneTimer);
+  clearTimeout(s.fan.timer);
+  s.detours.stop();
+  s.lane = null;
+  s.lifted = { after: Math.round(performance.now() - (s.laneLiveAt || s.laneAt)) };
+  s.sender.stop();
+  s.sender = s.laneTrack = null;
+  const track = s.videoSender && s.videoSender.track;
+  if (track) track.applyConstraints({ frameRate: { ideal: 60, max: 60 } }).catch(() => {}); // the lane had asked for half
+  s.ctl = s.own.ctl;
+  s.ptr = s.own.ptr;
+  s.fs = s.own.fs;
+  s.live = true;
+  hello(s); // what the visitor may do includes sound again
+  applyQuality(s, s.quality);
+  if (!seen) {
+    s.direct = null; // the direct path won before the other way had started: an ordinary session
+    perch.send('host:state', { sid: s.sid, state: 'live', displayId: s.displayId });
+  }
+  perch.send('host:state', { sid: s.sid, state: 'direct' });
+  if (s.laneNote) s.laneNote(); // the log has the start before the move
+  const on = seen ? 'lifted' : '';
+  pathOf(s.pc, s).then((path) => trace(s, path, [], on), () => trace(s, '', [], on));
+  s.laneOld = lane;
+  const since = performance.now();
+  s.laneIdle = setInterval(() => {
+    if (!lane.carrying() && performance.now() - since > 5000) dropLane(s, lane);
+  }, 1000);
+}
+
+// The lane a session has left is closed: no file is on its way through it any more.
+function dropLane(s, lane) {
+  if (s.laneOld !== lane) return;
+  s.laneOld = null;
+  clearInterval(s.laneIdle);
+  lane.close(); // its last message carries the goodbye
+  if (s.laneLink) laneDone();
+  s.laneLink = null;
 }
 
 function preferCodecs(transceiver) {
@@ -88,6 +325,7 @@ function startHigh(sdp, kbps) {
 
 async function applyQuality(s, name) {
   s.quality = qualityName(name);
+  if (s.lane) return s.sender && s.sender.setQuality(s.quality);
   const q = QUALITY[s.quality];
   const track = s.videoSender && s.videoSender.track;
   if (!track) return;
@@ -157,9 +395,11 @@ function triedList(rows) {
   return [...by.values()].slice(0, 6);
 }
 
-async function start({ sid, displayId, displays, iceServers, quality, sound, perms, order, nat, visitorNat, door }) {
-  const pc = new RTCPeerConnection({ iceServers });
-  const send = (c) => perch.send('host:signal', { sid, msg: { k: 'ice', c } });
+async function start({ sid, displayId, displays, iceServers, relayOnly, quality, sound, perms, order, nat, visitorNat, door, lane, fan }) {
+  const pc = new RTCPeerConnection({ iceServers, ...(relayOnly ? { iceTransportPolicy: 'relay' } : {}) });
+  // self-test: two networks that refuse every direct connection, so neither side learns the other's addresses
+  const blind = !!(lane && lane.now && !(door && door.test));
+  const send = (c) => blind || perch.send('host:signal', { sid, msg: { k: 'ice', c } });
   const add = (c) => (sessions.has(sid) ? pc.addIceCandidate(c).catch(() => {}) : undefined);
   const s = {
     sid, pc, displayId, displays, perms, quality: qualityName(quality), sound,
@@ -167,6 +407,14 @@ async function start({ sid, displayId, displays, iceServers, quality, sound, per
     ptr: pc.createDataChannel('ptr', { ordered: false, maxRetransmits: 0 }),
     fs: pc.createDataChannel('fs'),
     stream: null, videoSender: null, remoteSet: false, pendingIce: [], live: false, lostTimer: null,
+    // the way through the meeting servers, where the visitor can take it (see goLane)
+    laneInfo: lane || null, lane: null, sender: null, laneTrack: null, laneTimer: null, direct: null, startedAt: performance.now(),
+    // the same session after it has moved up to the direct path (see lift)
+    lifted: null, laneOld: null, laneIdle: null, laneAt: 0, laneLiveAt: 0, lookedAt: 0, own: null, blind, laneNote: null, laneNoteTimer: null,
+    fanInfo: fan || null, laneAsked: false,
+    fan: { busy: false, off: false, rounds: 0, ports: 0, hits: 0, after: 0, lastAt: 0, outside: '', peers: new Map(), timer: null },
+    // its connections to the meeting servers are opened now, so that going over takes no time
+    laneLink: lane ? laneLink(lane.brokers) : null, offeredAt: 0, answeredAt: 0,
     mine: [], theirs: [], relay: usesRelay(iceServers),
     nat: String(nat || ''), visitorNat: String(visitorNat || ''),
     pairs: new Map(), pairTimer: null,
@@ -189,9 +437,10 @@ async function start({ sid, displayId, displays, iceServers, quality, sound, per
     // at the visitor's port: one of them may be the router the visitor is behind.
     detours: new Detours({
       lookup: (address) => perch.invoke('net:detours', { address }),
-      add: (c) => sessions.has(sid) && !s.live && pc.addIceCandidate(c).catch(() => {}),
+      add: (c) => sessions.has(sid) && (!s.live || s.lane) && pc.addIceCandidate(c).catch(() => {}),
     }),
   };
+  s.own = { ctl: s.ctl, ptr: s.ptr, fs: s.fs }; // the connection's own channels, used again once it is up
   sessions.set(sid, s);
   s.pairTimer = setInterval(() => notePairs(s), 1000);
 
@@ -205,26 +454,27 @@ async function start({ sid, displayId, displays, iceServers, quality, sound, per
   pc.onconnectionstatechange = () => {
     clearTimeout(s.lostTimer);
     const state = pc.connectionState;
-    if (state === 'connected' && !s.live) {
+    if (state === 'connected' && s.lane) {
+      lift(s);
+    } else if (state === 'connected' && !s.live) {
       s.live = true;
       clearInterval(s.pairTimer);
+      clearInterval(s.laneTimer);
+      clearTimeout(s.fan.timer);
+      if (s.laneLink) laneDone(); // a direct path: the meeting servers are not needed
+      s.laneLink = null;
       s.detours.stop();
       perch.send('host:state', { sid, state: 'live', displayId: s.displayId });
       pathOf(pc, s).then((path) => trace(s, path, []), () => trace(s, '', []));
     } else if (state === 'failed' || state === 'closed') {
-      end(sid, true);
+      // under a session on the meeting servers the direct attempt may give up and be taken up again
+      if (!s.lane && !goLane(s)) end(sid, true);
     } else if (state === 'disconnected') {
-      s.lostTimer = setTimeout(() => end(sid, true), 15000);
+      if (!s.lane) s.lostTimer = setTimeout(() => end(sid, true), 15000);
     }
   };
-  s.ctl.onopen = () => tell(s, { t: 'hello', displays: s.displays, display: s.displayId, perms: s.perms, quality: s.quality });
-  s.ctl.onmessage = (e) => onControl(s, e.data);
-  s.ptr.onmessage = (e) => onControl(s, e.data);
-  s.fs.onmessage = (e) => onFiles(s, e.data);
-  pc.ondatachannel = (e) => {
-    if (e.channel.label.startsWith('file:')) receiveFile(s, e.channel);
-    else if (e.channel.label.startsWith('get:')) sendFile(s, e.channel);
-  };
+  wire(s);
+  pc.ondatachannel = (e) => fileChannel(s, e.channel);
 
   try {
     s.stream = await capture(sid, displayId, sound);
@@ -239,8 +489,24 @@ async function start({ sid, displayId, displays, iceServers, quality, sound, per
     await applyQuality(s, quality);
     // unless the visitor is to write first to them, this desk's outside addresses are not in the offer
     const sdp = pc.localDescription.sdp;
-    const shown = door && door.test ? sdp.replace(/^a=candidate:.*\r?\n/gm, '') : s.handover.order === 'visitor' ? sdp : withoutOutside(sdp);
-    perch.send('host:signal', { sid, msg: { k: 'offer', sdp: shown } });
+    const offered = (door && door.test) || blind ? sdp.replace(/^a=candidate:.*\r?\n/gm, '') : s.handover.order === 'visitor' ? sdp : withoutOutside(sdp);
+    perch.send('host:signal', { sid, msg: { k: 'offer', sdp: offered } });
+    s.offeredAt = performance.now();
+    if ((s.laneInfo || s.fanInfo) && sessions.get(sid) === s && !s.live) {
+      const look = () => {
+        // once the session runs through the meeting servers nothing presses: one look a second
+        const now = performance.now();
+        if (sessions.get(sid) !== s || (s.live && !s.lane) || (s.lane && now - s.lookedAt < 1000)) return;
+        s.lookedAt = now;
+        notePairs(s).then(() => {
+          if (sessions.get(sid) !== s || (s.live && !s.lane)) return;
+          if (fanDue(s)) startFan(s);
+          else if (!s.lane && s.laneInfo && laneDue(s)) goLane(s);
+        });
+      };
+      s.laneTimer = setInterval(look, 250);
+      if (s.laneInfo && s.laneInfo.now) look();
+    }
   } catch (err) {
     console.error('could not start sharing:', err);
     end(sid, true);
@@ -284,6 +550,8 @@ async function pathNow(pc, s) {
   if (!pair) return '';
   // a local port of the door stands for the visitor's outside address
   const far = stats.get(pair.remoteCandidateId);
+  const fanned = s && far ? s.fan.peers.get(Number(far.port)) : '';
+  if (fanned) return `door ${s.fan.outside} to outside ${fanned}`;
   const behind = s && s.door && far && (far.address || far.ip) === s.door.local ? s.handover.farOf(far.port) : '';
   if (behind) return `door ${s.door.outside.ip}:${s.door.outside.port} to outside ${behind}`;
   const say = (c) => (c ? describeCandidate({ type: c.candidateType, address: c.address || c.ip, port: c.port, protocol: c.protocol }) : 'unknown');
@@ -291,7 +559,7 @@ async function pathNow(pc, s) {
 }
 
 // What this attempt tried, for the desk's connection log.
-function trace(s, path, rows) {
+function trace(s, path, rows, on = '') {
   // one line per address: the three parts of a session each offer the same ones
   const list = (items) => {
     const seen = new Map();
@@ -303,7 +571,7 @@ function trace(s, path, rows) {
   };
   const tried = triedList(rows || []);
   const hold = s.handover.summary();
-  let why = s.live ? '' : diagnose({ mine: s.theirs, theirs: s.mine, relay: s.relay });
+  let why = s.direct ? s.direct.why : s.live ? '' : diagnose({ mine: s.theirs, theirs: s.mine, relay: s.relay });
   // this desk wrote first, as its network needs, and still heard nothing: the visitor's side moved
   const wrote = tried.reduce((n, t) => n + t.sent, 0);
   const back = tried.reduce((n, t) => n + t.answered + t.heard, 0);
@@ -311,6 +579,9 @@ function trace(s, path, rows) {
   perch.send('host:trace', {
     sid: s.sid,
     live: s.live,
+    lane: on === 'lane' ? { after: s.direct ? s.direct.after : 0 } : null,
+    lifted: on === 'lifted' && s.lifted ? { after: s.lifted.after } : null,
+    fan: s.fan.rounds ? { rounds: s.fan.rounds, ports: s.fan.ports, hits: s.fan.hits, after: s.fan.after } : null,
     path,
     why,
     mine: list(s.mine),
@@ -330,6 +601,7 @@ async function onSignal({ sid, msg }) {
   try {
     if (msg.k === 'answer' && !s.remoteSet) {
       let sdp = String(msg.sdp);
+      if (s.blind) sdp = sdp.replace(/^a=candidate:.*\r?\n/gm, '');
       // with a door, the visitor's outside addresses go through it, also those inside the answer
       const inside = s.door ? takeFar(sdp, s.handover.far) : null;
       if (inside) sdp = inside.sdp;
@@ -340,12 +612,25 @@ async function onSignal({ sid, msg }) {
         await s.pc.setRemoteDescription({ type: 'answer', sdp }); // as it was sent
       }
       s.remoteSet = true;
+      s.answeredAt = performance.now();
       for (const c of (inside ? inside.candidates : []).concat(s.pendingIce.splice(0))) await addRemote(s, c);
     } else if (msg.k === 'ice' && msg.c) {
+      if (s.blind) return;
       if (s.remoteSet) await addRemote(s, msg.c);
       else s.pendingIce.push(msg.c);
+    } else if (msg.k === 'lane-ask') {
+      s.laneAsked = true; // the visitor's side gave up on a direct path first
+      goLane(s);
+    } else if (msg.k === 'net') {
+      if (msg.hides === true && !s.visitorNat) s.visitorNat = 'strict'; // the visitor's app measured its network
+    } else if (msg.k === 'fan-hit') {
+      onFanHit(s, msg);
+    } else if (msg.k === 'fan-miss' && !s.fan.hits) {
+      clearTimeout(s.fan.timer);
+      s.fan.busy = false; // none of the visitor's ports got in: another round, or the meeting servers
     }
   } catch (err) {
+    if (s.lane || s.lifted) return;
     console.error('signal failed:', err);
     end(sid, true);
   }
@@ -371,9 +656,17 @@ async function switchDisplay(s, displayId) {
   try {
     const next = await capture(s.sid, displayId, false);
     const [track] = next.getVideoTracks();
-    const old = s.videoSender.track;
-    await s.videoSender.replaceTrack(track);
-    if (old) old.stop();
+    if (s.lane) {
+      s.sender.setTrack(track);
+      const old = s.videoSender.track;
+      s.laneTrack = track;
+      await s.videoSender.replaceTrack(track); // the connection keeps to the same screen, for when it takes over
+      if (old) old.stop();
+    } else {
+      const old = s.videoSender.track;
+      await s.videoSender.replaceTrack(track);
+      if (old) old.stop();
+    }
     s.displayId = displayId;
     await applyQuality(s, s.quality);
     perch.send('host:state', { sid: s.sid, state: 'display', displayId });
@@ -454,7 +747,7 @@ function sendFile(s, channel) {
       if (!piece || !piece.byteLength) break;
       for (let at = 0; at < piece.byteLength && channel.readyState === 'open'; at += FILE_CHUNK) {
         channel.send(piece.subarray(at, at + FILE_CHUNK));
-        if (channel.bufferedAmount > 4 * 1024 * 1024) {
+        if (channel.bufferedAmount > (channel.highWater || 4 * 1024 * 1024)) {
           await new Promise((r) => channel.addEventListener('bufferedamountlow', r, { once: true }));
         }
       }
@@ -521,16 +814,26 @@ function end(sid, notify) {
   if (!s) return;
   sessions.delete(sid);
   clearTimeout(s.lostTimer);
+  clearInterval(s.laneTimer);
+  clearTimeout(s.fan.timer);
   s.detours.stop();
   s.handover.stop();
   // an attempt that found no path says what it tried, read off the connection before it closes
   clearInterval(s.pairTimer);
+  if (s.laneNote) s.laneNote();
   const told = s.live
     ? Promise.resolve()
-    : Promise.race([notePairs(s), new Promise((r) => setTimeout(r, 400))]).then(() => trace(s, '', [...s.pairs.values()]));
+    : Promise.race([notePairs(s), new Promise((r) => setTimeout(r, 400))]).then(() => trace(s, '', [...s.pairs.values()], s.lane ? 'lane' : ''));
   try {
     tell(s, { t: 'bye' });
   } catch {}
+  if (s.sender) s.sender.stop();
+  if (s.lane) s.lane.close(); // its last message carries the goodbye
+  clearInterval(s.laneIdle);
+  if (s.laneOld) s.laneOld.close();
+  if (s.laneLink) laneDone();
+  s.laneLink = null;
+  if (s.laneTrack) s.laneTrack.stop();
   if (s.videoSender && s.videoSender.track) s.videoSender.track.stop();
   stopStream(s.stream);
   const pause = new Promise((r) => setTimeout(r, 150)); // let the goodbye leave first
@@ -557,5 +860,5 @@ perch.on('host:perms', ({ sid, perms }) => {
   const s = sessions.get(sid);
   if (!s) return;
   s.perms = perms;
-  tell(s, { t: 'perms', perms });
+  tell(s, { t: 'perms', perms: shown(s) });
 });

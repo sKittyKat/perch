@@ -443,13 +443,9 @@ function diagnose({ mine = [], theirs = [], relay = false }) {
 }
 
 const ROUTE_TEXT = {
-  'same-line': 'Both seem to share one internet connection, but they are on separate networks that cannot reach each other, such as a guest Wi-Fi or a second router. Join the network the desk is on, or add a relay server in the desk\'s Settings.',
-  'visitor-strict': 'This network gives every connection a different outside address, so the desk cannot find its way back. Try another network, or add a relay server in the desk\'s Settings.',
-  'desk-strict': 'The desk\'s network gives every connection a different outside address, so this device cannot find its way in. A relay server in the desk\'s Settings fixes this.',
-  'visitor-blocked': 'This network blocks direct connections. Try another network, or add a relay server that listens on port 443 in the desk\'s Settings.',
-  'desk-blocked': 'The desk\'s network blocks direct connections. A relay server that listens on port 443, set in the desk\'s Settings, fixes this.',
-  relay: 'Even the relay server did not carry the connection. Check its address, user and password in the desk\'s Settings.',
-  unknown: 'Both sides are online, but their networks block a direct connection. A relay server in the desk\'s Settings fixes this.',
+  'old-desk': 'These two networks refuse a direct connection, and the Perch on that desk is too old to take the other way. Update Perch on the desk to version 1.1.9 or newer and it connects from any network.',
+  lane: 'These two networks refuse a direct connection, and the way through the meeting servers did not open either. Check the internet connection on both sides and try again.',
+  unknown: 'Both sides are online, but no connection could be made between them. Check the internet connection on both sides and try again.',
 };
 
 // The same reasons, as the desk's own log words them.
@@ -461,9 +457,9 @@ const ROUTE_LOG = {
   'desk-blocked': 'this desk\'s network blocks direct connections',
   relay: 'the relay server did not carry the connection',
   unknown: 'both networks refused the direct attempts',
-  'visitor-quiet': 'this desk wrote to the visitor\'s outside address first and nothing came back; the visitor\'s network changes its outside port or blocks the attempt, and only a relay server gets past that',
-  'door-quiet': 'the visitor never reached the door this desk opened for it; its network gives every connection a different outside port or blocks the attempt, and only a relay server gets past that',
-  'door-deaf': 'the visitor reached the door this desk opened, but this desk\'s answers did not get back to it; only a relay server gets past that',
+  'visitor-quiet': 'this desk wrote to the visitor\'s outside address first and nothing came back; the visitor\'s network changes its outside port or blocks the attempt',
+  'door-quiet': 'the visitor never reached the door this desk opened for it; its network gives every connection a different outside port or blocks the attempt',
+  'door-deaf': 'the visitor reached the door this desk opened, but this desk\'s answers did not get back to it',
 };
 
 // The desk's and the visitor's kind of network, in the log's words.

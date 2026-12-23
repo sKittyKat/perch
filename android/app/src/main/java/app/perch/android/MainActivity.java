@@ -6,6 +6,7 @@ import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
+import android.util.Base64;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -51,6 +52,8 @@ public final class MainActivity extends Activity {
     private FrameLayout root;
     private WebView web;
     private boolean inSession;
+    private Fan fan; // the ports a session writes from to a desk's swept door
+    private boolean gone;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -145,6 +148,8 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        gone = true;
+        closeFan();
         root.removeView(web);
         web.destroy();
         super.onDestroy();
@@ -181,8 +186,85 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private synchronized void closeFan() {
+        if (fan != null) {
+            fan.close();
+            fan = null;
+        }
+    }
+
+    /** The fan's answer for the page: window.perchFan({ok, address, port}). */
+    private void tellFan(boolean ok, String address, int port) {
+        final String json = "{\"ok\":" + ok + ",\"address\":\"" + address.replaceAll("[^0-9.]", "") + "\",\"port\":" + port + "}";
+        runOnUiThread(() -> {
+            if (!gone) {
+                web.evaluateJavascript("window.perchFan&&window.perchFan(" + json + ")", null);
+            }
+        });
+    }
+
+    /** What NetCheck measured, for the page: window.perchNet(rows). Digits, dots and brackets only. */
+    private void tellNet(String json) {
+        final String rows = json != null && json.matches("[0-9\\[\\],.\"nul]{2,600}") ? json : "null";
+        runOnUiThread(() -> {
+            if (!gone) {
+                web.evaluateJavascript("window.perchNet&&window.perchNet(" + rows + ")", null);
+            }
+        });
+    }
+
     /** What the page can ask of the phone. Called on a background thread by the WebView. */
     private final class Bridge {
+        /**
+         * What this phone's network does with the ports it writes from (see NetCheck).
+         * servers: "host:port" each, comma separated.
+         */
+        @JavascriptInterface
+        public void netCheck(String servers) {
+            String[] list = servers == null || servers.isEmpty() ? new String[0] : servers.split(",");
+            if (!NetCheck.start(list, 3, MainActivity.this::tellNet)) {
+                tellNet("null");
+            }
+        }
+
+        /**
+         * A desk has opened its door for many ports of this phone's address: write to the door
+         * from many ports at once (see Fan). inner: the page's own ports, comma separated.
+         */
+        @JavascriptInterface
+        public void fanOpen(String ip, int port, String token, int count, String inner) {
+            byte[] key;
+            try {
+                key = Base64.decode(token == null ? "" : token, Base64.DEFAULT);
+            } catch (IllegalArgumentException e) {
+                key = new byte[0];
+            }
+            String[] parts = inner == null || inner.isEmpty() ? new String[0] : inner.split(",");
+            int[] ports = new int[parts.length];
+            for (int i = 0; i < parts.length; i++) {
+                try {
+                    ports[i] = Integer.parseInt(parts[i].trim());
+                } catch (NumberFormatException e) {
+                    ports[i] = 0;
+                }
+            }
+            Fan opened;
+            synchronized (MainActivity.this) {
+                closeFan();
+                opened = Fan.open(ip, port, key, count, ports, MainActivity.this::tellFan);
+                fan = opened;
+            }
+            if (opened == null) {
+                tellFan(false, "", 0);
+            }
+        }
+
+        /** The session is over, or took another way. */
+        @JavascriptInterface
+        public void fanClose() {
+            closeFan();
+        }
+
         /** The name the desk shows for this visitor, for example "Pixel 8". */
         @JavascriptInterface
         public String deviceName() {

@@ -7,7 +7,7 @@ const os = require('os');
 const path = require('path');
 const {
   app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, screen, session, clipboard,
-  desktopCapturer, shell, powerSaveBlocker,
+  desktopCapturer, shell, powerSaveBlocker, net,
 } = require('electron');
 
 const { Store, EDITABLE } = require('./store');
@@ -15,6 +15,8 @@ const { DeskHost, defaultFilesDir, LOG_HEAD } = require('./desk-host');
 const neighbours = require('./neighbours');
 const natcheck = require('./natcheck');
 const { Door } = require('./door');
+const { Fan, netCheck } = require('./fan');
+const { Relay, validKey, DASHBOARD } = require('./relay');
 const files = require('./files');
 const winShell = require('./win-shell');
 const { Transport, DEFAULT_BROKERS } = require('../shared/transport');
@@ -38,12 +40,19 @@ if (TEST) app.commandLine.appendSwitch('disable-backgrounding-occluded-windows')
 let store;
 let transport;
 let deskHost;
+let relay;
 let tray = null;
 let home = null;
 let worker = null;
 let indicator = null;
 let quitting = false;
 const viewers = new Map(); // webContents id -> { win, deskId, password, remember, grab }
+const fans = new Map(); // webContents id -> the ports a viewer window writes from to a swept door (main/fan.js)
+function closeFan(id) {
+  const fan = fans.get(id);
+  fans.delete(id);
+  if (fan) fan.close();
+}
 const localTransfers = new files.Transfers(); // files a viewer window reads or writes on this PC
 let grabFor = null; // the viewer window whose desk gets the Windows key right now
 
@@ -71,11 +80,48 @@ function brokers() {
   return custom.length ? custom : DEFAULT_BROKERS;
 }
 
-function iceServers() {
+// This desk's Cloudflare TURN key (Settings, Network), when one is saved and Windows can read it.
+function relayKey() {
+  if (TEST && process.env.PERCH_TEST_RELAY_KEY) {
+    const [keyId, secret] = process.env.PERCH_TEST_RELAY_KEY.split(':');
+    return { keyId, secret };
+  }
+  const saved = store.get('relayKey') || {};
+  const secret = saved.id ? store.reveal(saved.box) : '';
+  return secret ? { keyId: String(saved.id), secret } : null;
+}
+
+const relayOptions = () => ({
+  fetch: (url, init) => net.fetch(url, init),
+  ...(TEST && process.env.PERCH_TEST_RELAY_API ? { api: process.env.PERCH_TEST_RELAY_API } : {}),
+});
+
+// What the settings screen may know about the relay: never the secret.
+function relayState() {
+  const saved = store.get('relayKey') || {};
+  const status = relay.status();
+  const id = status.keyId;
+  return {
+    set: status.set,
+    ok: status.ok,
+    why: status.why,
+    keyId: id.length > 10 ? id.slice(0, 4) + '…' + id.slice(-4) : id,
+    lost: !!saved.id && !status.set, // saved under another Windows account: it has to be entered again
+  };
+}
+
+// The servers both sides of a session use to find a path: two that tell a device its outside
+// address, and the relays that carry a session no direct path can. Both sides get this list.
+async function iceServers() {
   const list = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
   const turn = store.get('turn') || {};
   const urls = String(turn.url || '').split(/[\s,]+/).filter((u) => /^turns?:/i.test(u));
   if (urls.length) list.push({ urls, username: turn.username || '', credential: turn.credential || '' });
+  try {
+    list.push(...(await relay.servers()));
+  } catch {
+    // a session starts without the relay rather than not at all
+  }
   return list;
 }
 
@@ -110,6 +156,7 @@ function appState() {
     online: transport.connected,
     brokerCount: transport.urls.length,
     blockedFor: deskHost.limiter.blockedFor(),
+    relay: relayState(),
     sessions: deskHost.summary(),
     filesDir: defaultFilesDir(),
     defaultBrokers: DEFAULT_BROKERS,
@@ -203,6 +250,7 @@ function openViewer({ deskId, password, remember }) {
   win.on('blur', updateGrab);
   win.on('closed', () => {
     viewers.delete(id);
+    closeFan(id);
     localTransfers.closeAll('w' + id + ':');
     updateGrab();
   });
@@ -348,6 +396,35 @@ function wireIpc() {
     }
   });
 
+  // The relay key is tried at Cloudflare before it is stored, so a key that is refused is never kept.
+  ipcMain.handle('relay:set', async (e, { keyId, secret } = {}) => {
+    if (!fromHome(e)) return { ok: false };
+    keyId = String(keyId || '').trim();
+    secret = String(secret || '').trim();
+    if (!validKey(keyId, secret)) return { ok: false, error: 'Paste both values the way Cloudflare shows them: the TURN key ID and the secret' };
+    if (!store.canProtect) return { ok: false, error: 'This PC cannot store a key safely, so it is not kept' };
+    const trial = new Relay({ key: () => ({ keyId, secret }), ...relayOptions() });
+    const result = await trial.test();
+    if (!result.ok) return { ok: false, error: result.why };
+    store.set({ relayKey: { id: keyId, box: store.protect(secret) } });
+    relay.adopt(trial);
+    pushState();
+    return { ok: true };
+  });
+  ipcMain.handle('relay:remove', (e) => {
+    if (!fromHome(e)) return;
+    store.set({ relayKey: { id: '', box: '' } });
+    relay.forget();
+    pushState();
+  });
+  ipcMain.handle('relay:test', async (e) => {
+    if (!fromHome(e)) return { ok: false };
+    const result = await relay.test();
+    pushState();
+    return result;
+  });
+  ipcMain.handle('relay:open', (e) => fromHome(e) && shell.openExternal(DASHBOARD));
+
   ipcMain.handle('connect:open', (e, { deskId, password, remember } = {}) => {
     if (!fromHome(e)) return { ok: false };
     const id = normalizeDeskId(deskId);
@@ -392,6 +469,7 @@ function wireIpc() {
       shots: TEST && !!process.env.PERCH_SHOT,
       clipTest: TEST && process.env.PERCH_TEST_CLIPBOARD === '1',
       testDetour: TEST && (process.env.PERCH_TEST_DETOUR === 'far' ? 'far' : process.env.PERCH_TEST_DETOUR === '1'),
+      relayOnly: TEST && process.env.PERCH_TEST_RELAY_ONLY === '1',
     };
   });
   ipcMain.handle('viewer:live', (e, { hostName, password } = {}) => {
@@ -470,6 +548,38 @@ function wireIpc() {
   // the hidden worker that captures and sends this screen
   ipcMain.handle('host:prepare-capture', (e, args) => fromWorker(e) && deskHost.prepareCapture(args || {}));
   ipcMain.handle('door:peer', (e, args) => (fromWorker(e) ? deskHost.doorPeer(args || {}) : { ok: false }));
+  ipcMain.handle('fan:sweep', (e, args) => (fromWorker(e) ? deskHost.fanSweep(args || {}) : { ok: false }));
+  // a viewer window whose network hides its port writes to the desk's door from many ports at once
+  ipcMain.handle('fan:open', async (e, { ip, port, token, n, inner } = {}) => {
+    if (!viewerOf(e)) return { ok: false };
+    const id = e.sender.id;
+    closeFan(id);
+    const fan = new Fan();
+    fans.set(id, fan);
+    const opened = await fan
+      .open({ ip: String(ip || ''), port: Number(port), token: String(token || ''), n: Number(n) || 256, inner: Array.isArray(inner) ? inner.map(Number) : [] })
+      .catch(() => ({ ok: false }));
+    if (!opened.ok && fans.get(id) === fan) closeFan(id);
+    if (TEST) report('fan', { ok: !!opened.ok, ports: fan.counts.ports });
+    return opened;
+  });
+  // what this device's network does with its ports, for a desk that may have to sweep
+  ipcMain.handle('fan:probe', (e) => {
+    if (!viewerOf(e)) return null;
+    if (TEST) {
+      // self-test: a made-up answer (documentation addresses), or none; "real" asks the servers
+      const want = process.env.PERCH_TEST_NET || '';
+      const at = (p, q) => [['203.0.113.7', p], ['203.0.113.7', q]];
+      if (want === 'hides') return [at(25041, 31877), at(9021, 40112), at(51200, 17733)];
+      if (want === 'same') return [at(25041, 25041), at(9021, 9021), at(51200, 51200)];
+      if (want !== 'real') return null;
+    }
+    return netCheck().catch(() => null);
+  });
+  ipcMain.handle('fan:close', (e) => {
+    if (viewerOf(e)) closeFan(e.sender.id);
+    return true;
+  });
   ipcMain.on('host:signal', (e, payload) => fromWorker(e) && deskHost.onWorkerSignal(payload));
   ipcMain.on('host:state', (e, payload) => fromWorker(e) && deskHost.onWorkerState(payload));
   ipcMain.on('host:trace', (e, payload) => fromWorker(e) && deskHost.onWorkerTrace(payload || {}));
@@ -640,6 +750,7 @@ if (!process.env.PERCH_PROFILE && !app.requestSingleInstanceLock()) {
     app.setAppUserModelId('app.perch.desktop');
     store = new Store(app.getPath('userData'));
     transport = new Transport({ urls: brokers() });
+    relay = new Relay({ key: relayKey, ...relayOptions() });
     deskHost = new DeskHost({
       store,
       transport,
@@ -654,9 +765,17 @@ if (!process.env.PERCH_PROFILE && !app.requestSingleInstanceLock()) {
       testDetour: TEST && !!process.env.PERCH_TEST_NEIGHBOURS,
       nat: natcheck,
       door: (options) => new Door(options),
-      doorTest: TEST && process.env.PERCH_TEST_DOOR === '1',
+      doorTest: TEST && (process.env.PERCH_TEST_DOOR === '1' || process.env.PERCH_TEST_FAN === '1' || process.env.PERCH_TEST_FAN === 'late'),
+      fanNow: TEST && (process.env.PERCH_TEST_FAN === '1' || process.env.PERCH_TEST_FAN === 'late'),
+      fanLate: TEST && process.env.PERCH_TEST_FAN === 'late',
+      relayOnly: TEST && process.env.PERCH_TEST_RELAY_ONLY === '1',
+      relayWhy: () => relay.status().why,
+      laneNow: TEST && process.env.PERCH_TEST_LANE === '1',
+      laneCodec: TEST ? process.env.PERCH_TEST_LANE_CODEC : '',
     });
-    deskHost.on('trace', (t) => report('trace', t));
+    deskHost.on('trace', (t) => {
+      report('trace', t);
+    });
     deskHost.on('door', (d) => report('door', d));
 
     // Pages are local files and may capture the screen only through the worker window.
@@ -687,6 +806,7 @@ if (!process.env.PERCH_PROFILE && !app.requestSingleInstanceLock()) {
     deskHost.on('file-received', (data) => report('file', data));
     transport.start();
     await deskHost.init();
+    relay.servers(8000).then(pushState, () => {}); // fetched ahead, so the first session does not wait for it
     if (!TEST) applyStayAwake();
     createWorker();
     createTray();
@@ -711,6 +831,44 @@ if (!process.env.PERCH_PROFILE && !app.requestSingleInstanceLock()) {
         await shot(home, 'home-menu');
         await home.webContents.executeJavaScript("document.getElementById('deskBtn').click()");
         await home.webContents.executeJavaScript("document.getElementById('tabDesks').click()");
+      });
+    }
+
+    // Self-test: a relay key is typed into Settings the way a person would, first a wrong one.
+    if (TEST && process.env.PERCH_TEST_RELAY_FORM && home) {
+      const [keyId, secret] = process.env.PERCH_TEST_RELAY_FORM.split(':');
+      home.webContents.once('did-finish-load', async () => {
+        const typed = (value) => `(async () => {
+          document.getElementById('tabSettings').click();
+          document.getElementById('relayId').value = ${JSON.stringify(keyId)};
+          document.getElementById('relaySecret').value = ${JSON.stringify(value)};
+          document.getElementById('relayForm').requestSubmit();
+          const note = document.getElementById('relayState');
+          for (let i = 0; i < 300; i++) {
+            await new Promise((r) => setTimeout(r, 100));
+            if (note.dataset.tone && note.dataset.tone !== 'wait') break;
+          }
+          return { tone: note.dataset.tone || '', text: note.textContent, formHidden: document.getElementById('relayForm').hidden };
+        })()`;
+        await new Promise((r) => setTimeout(r, 1200));
+        try {
+          const refused = await home.webContents.executeJavaScript(typed(secret + 'x'), true);
+          const keptAfterRefusal = !!(store.get('relayKey') || {}).id;
+          const accepted = await home.webContents.executeJavaScript(typed(secret), true);
+          const saved = store.get('relayKey') || {};
+          const key = relayKey();
+          report('relay-form', {
+            refused,
+            keptAfterRefusal,
+            accepted,
+            stored: saved.id === keyId && !!saved.box,
+            plain: fs.readFileSync(store.file, 'utf8').includes(secret),
+            read: !!key && key.secret === secret,
+            state: relayState(),
+          });
+        } catch (err) {
+          report('relay-form', { error: String((err && err.message) || err) });
+        }
       });
     }
 

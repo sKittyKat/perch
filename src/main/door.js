@@ -17,6 +17,14 @@
 // the connection is told that the visitor lives there, and the door carries the packets both
 // ways unchanged. They stay encrypted end to end as before.
 //
+// A visitor whose network gives every destination a different, random outside port cannot be
+// told apart by address: nobody knows which port it will write from. For that visitor the door
+// is swept open: short-lived packets to a few thousand ports of the visitor's address, all at
+// once. The visitor then writes to the door from a few hundred ports of its own (the "fan",
+// main/fan.js and the phone's Fan.java). Where one of those lands on a swept port, its packet
+// gets in, the door answers, and the session has its direct path. With 256 ports against
+// 2,048 swept ones that happens in 99.9 % of the tries (the "birthday" method of NAT traversal).
+//
 // The door is one socket on a port of the system's choosing. Its opening packets leave from
 // that same socket (natcheck.shortLived), so Windows Firewall takes the visitor's packets for
 // replies and neither asks the user about the app nor blocks them.
@@ -24,12 +32,47 @@
 const dgram = require('dgram');
 const dns = require('dns').promises;
 const os = require('os');
+const crypto = require('crypto');
 const natcheck = require('./natcheck');
 
 const ECHO = [['stun.l.google.com', 19302], ['stun.cloudflare.com', 3478]];
 const KNOCK = Buffer.from([0]);
 const MAX_PEERS = 8;
 const KNOCK_FOR_MS = 30000;
+// The sweep and the fan.
+const FAN_KNOCK = Buffer.from('PFK1'); // the visitor's packet: these four bytes and the round's token
+const FAN_ACK = Buffer.from('PFA1'); // the door's answer
+const FAN_TOKEN = 12;
+const FAN_PEERS = 3; // the first ports of the visitor that got in; it uses whichever answer it hears first
+const SWEEP_PORTS = 2048; // ports swept at random in one round
+const SWEEP_NEAR = [-24, 320]; // ...and these around each port the visitor was seen at, for networks that count upwards
+const SWEEP_MAX = 3200;
+const SWEEP_SPAN = 2200; // how much of a round goes to the range the visitor's ports were seen in
+const SWEEP_ROW = 1024; // how far ahead of a known port, on a network that hands its ports out in a row
+const SWEEP_TICK_MS = 16;
+const SWEEP_PER_TICK = 96; // a round takes about two thirds of a second
+const FAN_SOCKETS = 256;
+
+// Which ports of the visitor's address one round sweeps: the neighbourhood of every port the
+// visitor was seen at, and the rest at random over everything a network hands out.
+function sweepPorts({ near = [], span = null, count = SWEEP_PORTS, ahead = SWEEP_NEAR[1], random = (n) => crypto.randomInt(n) } = {}) {
+  ahead = Math.max(0, Math.min(SWEEP_ROW, Number(ahead) || 0));
+  const ports = new Set();
+  // span: [lowest, highest] port the visitor was seen at, when they lie close together. The
+  // whole range goes in, with as much on either side as SWEEP_SPAN allows.
+  if (Array.isArray(span) && Number.isInteger(span[0]) && Number.isInteger(span[1]) && span[1] >= span[0] && span[1] - span[0] < SWEEP_SPAN) {
+    const pad = Math.floor((SWEEP_SPAN - (span[1] - span[0] + 1)) / 2);
+    for (let q = Math.max(1024, span[0] - pad); q <= Math.min(65535, span[1] + pad); q += 1) ports.add(q);
+  }
+  for (const p of near.slice(0, 3)) {
+    const at = Number(p);
+    if (!Number.isInteger(at) || at < 1024 || at > 65535) continue;
+    for (let q = at + SWEEP_NEAR[0]; q <= at + ahead; q += 1) if (q >= 1024 && q <= 65535) ports.add(q);
+  }
+  const want = Math.min(SWEEP_MAX, ports.size + count);
+  while (ports.size < want) ports.add(1024 + random(65536 - 1024));
+  return [...ports];
+}
 const noop = () => {};
 const isV4 = (ip) => /^\d{1,3}(\.\d{1,3}){3}$/.test(String(ip));
 
@@ -88,10 +131,19 @@ function bound(address) {
 
 class Door {
   // hops:    the hop limit of the opening packets (this network's reach, and one to spare)
-  // pretend: self-test only; the door's own address stands in for its outside address
-  constructor({ hops, pretend = false, local = '', echo = ECHO, askFor = 1500 } = {}) {
+  //          0 where that is not known: the sweep then goes out in full
+  // pretend: self-test only; the door's own address stands in for its outside address, and the
+  //          door itself keeps out what a network would (a fan port that was not swept)
+  // fanOnly: self-test only; nothing but a fan port gets in, as with a visitor whose network
+  //          writes from another port than the one it named
+  constructor({ hops, pretend = false, fanOnly = false, local = '', echo = ECHO, askFor = 1500 } = {}) {
+    this.plainSweep = !(Number(hops) > 0);
     this.hops = Math.max(1, Math.min(32, Number(hops) || 4));
     this.pretend = !!pretend;
+    this.fanOnly = !!pretend && !!fanOnly;
+    this.fan = null; // the sweep under way: the visitor's address, the round's token, the ports opened
+    this.onFan = null; // called with each fan port of the visitor that got in
+    this.sweeps = { rounds: 0, ports: 0, hits: 0, kept: 0, hops: [] };
     this.local = local;
     this.echo = echo;
     this.askFor = askFor;
@@ -199,6 +251,67 @@ class Door {
     p.timer = setTimeout(next, 40);
   }
 
+  // Opens this side for many ports of the visitor's address at once. The packets die on the
+  // way like every opening packet; where the network's reach is not known they go out in full.
+  // hops: another hop limit than the door's own, for a second round (a provider may translate
+  // addresses further out on the way to some networks); 0 sends in full.
+  // also: { ip, ports } of a second outside address, for a network that uses more than one;
+  // both together stay within the most a round may open.
+  // Resolves when the last one has left.
+  async sweep({ ip, ports, also, token, hops }) {
+    if (this.closed || !this.full || !isV4(ip) || !Buffer.isBuffer(token) || token.length !== FAN_TOKEN) return { ok: false };
+    const tidy = (l) => [...new Set(Array.isArray(l) ? l : [])].filter((p) => Number.isInteger(p) && p >= 1 && p <= 65535);
+    const list = tidy(ports).slice(0, SWEEP_MAX).map((port) => ({ ip, port }));
+    if (!list.length) return { ok: false };
+    if (also && isV4(also.ip) && also.ip !== ip) list.push(...tidy(also.ports).slice(0, SWEEP_MAX - list.length).map((port) => ({ ip: also.ip, port })));
+    const before = this.fan || { ips: [], swept: [] }; // an earlier round's ports are still open
+    this.fan = { token, ips: new Set([...before.ips, ...list.map((t) => t.ip)]), swept: new Set([...before.swept, ...list.map((t) => t.port)]) };
+    const plain = this.plainSweep || hops === 0;
+    const limit = plain ? 0 : Math.max(1, Math.min(32, Number(hops) || this.hops));
+    this.sweeps.rounds += 1;
+    this.sweeps.ports += list.length;
+    this.sweeps.hops.push(limit);
+    if (this.pretend) return { ok: true, ports: list.length };
+    for (let i = 0; i < list.length; i += SWEEP_PER_TICK) {
+      if (this.closed || !this.full) return { ok: false };
+      for (const t of list.slice(i, i + SWEEP_PER_TICK)) {
+        if (plain) this.full.send(KNOCK, t.port, t.ip, noop);
+        else natcheck.shortLived(this.full, limit, t.port, t.ip, KNOCK);
+      }
+      await new Promise((r) => setTimeout(r, SWEEP_TICK_MS));
+    }
+    return { ok: !this.closed, ports: list.length };
+  }
+
+  // One of the visitor's fan ports wrote to the door, and the networks let it in: this side had
+  // written to exactly that port. It gets a local port like every address of the visitor, and
+  // an answer in full, since the visitor wrote first.
+  _fanKnock(from) {
+    const fan = this.fan;
+    if (this.pretend && !fan.swept.has(from.port)) return void (this.sweeps.kept += 1);
+    const key = from.address + ':' + from.port;
+    let p = this.peers.get(key);
+    if (!p) {
+      if (this.sweeps.hits >= FAN_PEERS) return;
+      this.sweeps.hits += 1;
+      p = { key, ip: from.address, port: from.port, sock: null, knocks: 0, heardAt: Date.now(), in: 0, out: 0, early: 0, timer: null, since: Date.now(), ready: null, fan: true };
+      this.peers.set(key, p);
+      p.ready = bound(this.local).then((sock) => {
+        if (this.closed) return sock.close();
+        p.sock = sock;
+        sock.on('message', (buf, who) => this._fromInside(p, buf, who));
+        if (this.inner) sock.send(KNOCK, this.inner.port, this.inner.address, noop);
+        if (this.onFan) this.onFan({ ip: p.ip, port: p.port, address: this.local, local: sock.address().port });
+      });
+      p.ready.catch(() => this.peers.delete(key));
+    } else if (!p.heardAt) {
+      p.heardAt = Date.now();
+      clearTimeout(p.timer);
+    }
+    p.fan = true;
+    this.full.send(Buffer.concat([FAN_ACK, fan.token]), from.port, from.address, noop);
+  }
+
   // A packet that opens this side for the visitor's address and dies before it gets there.
   _knock(p) {
     if (this.closed || !this.full) return;
@@ -238,8 +351,13 @@ class Door {
       const r = natcheck.parse(buf);
       if (r && r.mapped && this.asks.delete(r.tid)) return this.onAnswer(r.mapped);
     }
+    if (this.fan && buf.length === FAN_KNOCK.length + FAN_TOKEN && this.fan.ips.has(from.address) && buf.subarray(0, 4).equals(FAN_KNOCK)) {
+      if (buf.subarray(4).equals(this.fan.token)) this._fanKnock(from);
+      return;
+    }
     const p = this.peers.get(from.address + ':' + from.port);
     if (!p || !p.sock) return;
+    if (this.fanOnly && !p.fan) return;
     if (!p.heardAt) {
       p.heardAt = Date.now();
       clearTimeout(p.timer);
@@ -253,8 +371,10 @@ class Door {
     return {
       outside: this.outside ? this.outside.ip + ':' + this.outside.port : '',
       hops: this.hops,
+      sweep: this.sweeps.rounds ? { ...this.sweeps, hops: this.sweeps.hops.slice() } : null,
       peers: [...this.peers.values()].map((p) => ({
         address: p.key,
+        fan: !!p.fan,
         knocks: p.knocks,
         heardAfter: p.heardAt ? p.heardAt - p.since : -1,
         in: p.in,
@@ -279,4 +399,4 @@ class Door {
   }
 }
 
-module.exports = { Door, localAddress, MAX_PEERS };
+module.exports = { Door, localAddress, bound, sweepPorts, MAX_PEERS, FAN_KNOCK, FAN_ACK, FAN_TOKEN, FAN_PEERS, FAN_SOCKETS, SWEEP_PORTS, SWEEP_MAX, SWEEP_ROW };
