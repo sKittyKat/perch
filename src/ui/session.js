@@ -68,6 +68,7 @@ async function main() {
     fan: { open: (options) => perch.invoke('fan:open', options), close: () => perch.invoke('fan:close'), probe: () => perch.invoke('fan:probe') },
     testDetour: config.testDetour,
     relayOnly: config.relayOnly,
+    slowFrame: config.slowFrame,
   });
   let password = config.password;
   let lastClip = '';
@@ -606,6 +607,15 @@ async function main() {
 
   // ---- automated check (npm run selftest) ---------------------------------------------
 
+  // A pointer move, sent a few times as a hand would: moves travel on a channel that may lose
+  // one, because the next replaces it.
+  async function point(x, y) {
+    for (let i = 0; i < 3; i++) {
+      viewer.move(x, y);
+      await new Promise((r) => setTimeout(r, 180));
+    }
+  }
+
   // What the session looks like a few seconds after it moved up to the direct path.
   let liftedSeen = null; // the rest of the self-test waits for it before it changes the screen
   function liftedTest() {
@@ -616,7 +626,7 @@ async function main() {
       await wait(1000);
       const stats = await viewer.stats();
       perch.send('test:report', { step: 'lifted', ...stats, sound: viewer.perms.sound, track: !!(video.srcObject && video.srcObject.getAudioTracks().length) });
-      viewer.move(0.6, 0.4);
+      await point(0.6, 0.4);
     })();
   }
 
@@ -627,10 +637,10 @@ async function main() {
     await viewer.stats();
     await wait(1000);
     const stats = await viewer.stats();
-    say('video', { ...stats, displays: viewer.displays.length, control: viewer.perms.control, manage: viewer.perms.manage });
+    say('video', { ...stats, displays: viewer.displays.length, control: viewer.perms.control, manage: viewer.perms.manage, input: viewer.inputVia() });
     say('sound', { allowed: viewer.perms.sound, track: !!(video.srcObject && video.srcObject.getAudioTracks().length), packets: stats.soundPackets });
-    viewer.move(0.25, 0.75);
-    await wait(600);
+    await point(0.25, 0.75);
+    await wait(200);
     const body = 'perch selftest ' + 'x'.repeat(200000);
     const sent = await viewer.sendFile(new File([body], 'perch-selftest.txt'));
     say('file', { ok: sent.ok, size: body.length, reason: sent.reason });
@@ -661,6 +671,10 @@ async function main() {
       await wait(6000); // time for the other direction, which the test script starts
     }
     if (liftedSeen) await liftedSeen;
+    // a late pointer move, long after any way the session started on has been closed
+    await point(0.35, 0.65);
+    say('input', { via: viewer.inputVia(), ...(await viewer.stats()) });
+    await wait(400);
     if (viewer.displays.length > 1) {
       const other = viewer.displays.find((d) => d.id !== viewer.display);
       viewer.setDisplay(other.id);

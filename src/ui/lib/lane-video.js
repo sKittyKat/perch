@@ -64,16 +64,29 @@ export class ScreenSender {
     this.sent = 0;
     this.offKey = lane.on('key', () => (this.wantKey = true));
     this.offRate = lane.on('rate', () => this._rate());
-    this.setTrack(track);
+    this.track = track;
+    this.eased = false; // the capture was asked for fewer frames, for this way
+    // The capture is left alone until this way is open: a direct path that opens first finds
+    // it exactly as it was, at its full frame rate and with nothing else reading it.
+    this.offOpen = lane.opened ? null : lane.on('open', () => this.stopped || this._read());
+    if (lane.opened) this._read();
   }
 
   // Another screen was chosen: the frames now come from this track.
   setTrack(track) {
+    this.track = track;
+    this.eased = false;
+    if (this.lane.opened) this._read();
+  }
+
+  _read() {
+    const track = this.track;
     const turn = ++this.turn;
     if (this.reader) this.reader.cancel().catch(() => {});
     this.wantKey = true;
     try {
       track.applyConstraints({ frameRate: { max: 30 } }).catch(() => {}); // more is never sent
+      this.eased = true;
     } catch {}
     const reader = (this.reader = new MediaStreamTrackProcessor({ track, maxBufferSize: 1 }).readable.getReader());
     (async () => {
@@ -102,6 +115,7 @@ export class ScreenSender {
     this.stopped = true;
     this.offKey();
     this.offRate();
+    if (this.offOpen) this.offOpen();
     if (this.reader) this.reader.cancel().catch(() => {});
     if (this.encoder && this.encoder.state !== 'closed') this.encoder.close();
     this.encoder = this.reader = null;

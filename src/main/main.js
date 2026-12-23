@@ -470,6 +470,7 @@ function wireIpc() {
       clipTest: TEST && process.env.PERCH_TEST_CLIPBOARD === '1',
       testDetour: TEST && (process.env.PERCH_TEST_DETOUR === 'far' ? 'far' : process.env.PERCH_TEST_DETOUR === '1'),
       relayOnly: TEST && process.env.PERCH_TEST_RELAY_ONLY === '1',
+      slowFrame: TEST && process.env.PERCH_TEST_SLOW_FRAME === '1',
     };
   });
   ipcMain.handle('viewer:live', (e, { hostName, password } = {}) => {
@@ -771,6 +772,7 @@ if (!process.env.PERCH_PROFILE && !app.requestSingleInstanceLock()) {
       relayOnly: TEST && process.env.PERCH_TEST_RELAY_ONLY === '1',
       relayWhy: () => relay.status().why,
       laneNow: TEST && process.env.PERCH_TEST_LANE === '1',
+      laneRace: TEST && process.env.PERCH_TEST_LANE === 'race',
       laneCodec: TEST ? process.env.PERCH_TEST_LANE_CODEC : '',
     });
     deskHost.on('trace', (t) => {

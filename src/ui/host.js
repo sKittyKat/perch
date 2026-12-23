@@ -176,7 +176,7 @@ function onFanHit(s, { ip, port, address, local }) {
 // any more: its attempt goes on beside the session, which moves up when it opens.
 function laneDue(s) {
   const now = performance.now();
-  if (s.laneInfo.now || s.laneAsked) return true;
+  if (s.laneInfo.now || s.laneInfo.race || s.laneAsked) return true;
   if (!s.remoteSet) return now - s.offeredAt > LANE_UNANSWERED_MS;
   const waited = now - s.answeredAt;
   if (s.relay) return waited > LANE_RELAY_MS;
@@ -231,7 +231,9 @@ function goLane(s) {
   lane.on('lost', gone);
   s.laneTrack = (s.videoSender && s.videoSender.track) || s.stream.getVideoTracks()[0];
   s.sender = new ScreenSender({ lane, track: s.laneTrack, codecs: info.codecs, quality: s.quality, force: info.codec });
-  lane.start();
+  // self-test: the meeting servers take their time, so the direct path opens while this way starts
+  if (info.race) setTimeout(() => lane.closed || lane.start(), 900);
+  else lane.start();
   return true;
 }
 
@@ -247,10 +249,11 @@ function lift(s) {
   s.detours.stop();
   s.lane = null;
   s.lifted = { after: Math.round(performance.now() - (s.laneLiveAt || s.laneAt)) };
+  const eased = s.sender.eased;
   s.sender.stop();
   s.sender = s.laneTrack = null;
   const track = s.videoSender && s.videoSender.track;
-  if (track) track.applyConstraints({ frameRate: { ideal: 60, max: 60 } }).catch(() => {}); // the lane had asked for half
+  if (track && eased) track.applyConstraints({ frameRate: { ideal: 60, max: 60 } }).catch(() => {}); // the lane had asked for half
   s.ctl = s.own.ctl;
   s.ptr = s.own.ptr;
   s.fs = s.own.fs;
@@ -266,6 +269,9 @@ function lift(s) {
   const on = seen ? 'lifted' : '';
   pathOf(s.pc, s).then((path) => trace(s, path, [], on), () => trace(s, '', [], on));
   s.laneOld = lane;
+  // that way had not opened yet: nothing is on it, and it is closed before it can open, so
+  // that no channel of it is ever taken for the session's own
+  if (!seen) return dropLane(s, lane);
   const since = performance.now();
   s.laneIdle = setInterval(() => {
     if (!lane.carrying() && performance.now() - since > 5000) dropLane(s, lane);
@@ -505,7 +511,7 @@ async function start({ sid, displayId, displays, iceServers, relayOnly, quality,
         });
       };
       s.laneTimer = setInterval(look, 250);
-      if (s.laneInfo && s.laneInfo.now) look();
+      if (s.laneInfo && (s.laneInfo.now || s.laneInfo.race)) look();
     }
   } catch (err) {
     console.error('could not start sharing:', err);

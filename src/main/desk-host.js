@@ -48,7 +48,7 @@ const LANE_PICTURES = ['vp9', 'vp8', 'jpeg']; // the kinds of picture a visitor 
 const FAN_ROUNDS_MOST = 6; // two at once, the others half a minute apart beside a session on the meeting servers
 
 class DeskHost extends EventEmitter {
-  constructor({ store, transport, getWorker, iceServers, filesDir, testMode, dryInput, trashItem, setClipboardFiles, logFile, testDetour, nat, door, doorTest, relayOnly, relayWhy, laneNow, laneCodec, fanNow, fanLate }) {
+  constructor({ store, transport, getWorker, iceServers, filesDir, testMode, dryInput, trashItem, setClipboardFiles, logFile, testDetour, nat, door, doorTest, relayOnly, relayWhy, laneNow, laneRace, laneCodec, fanNow, fanLate }) {
     super();
     this.store = store;
     this.transport = transport;
@@ -64,6 +64,7 @@ class DeskHost extends EventEmitter {
     // self-test: go through the meeting servers at once, and with this kind of picture only
     this.fanNow = !!testMode && !!fanNow; // self-test: only a swept door lets the visitor in, and it is swept at once
     this.laneNow = !!testMode && !!laneNow;
+    this.laneRace = !!testMode && !!laneRace; // self-test: that way is started at once, and the direct path opens while it starts
     this.fanLate = !!testMode && !!fanLate; // self-test: the sweep waits until the session runs through the meeting servers
     this.laneCodec = testMode && LANE_PICTURES.includes(laneCodec) ? laneCodec : '';
     this.ended = new Map(); // sid -> who it was, for an attempt that ended before its trace arrived
@@ -286,7 +287,7 @@ class DeskHost extends EventEmitter {
     // Where no direct path opens, the session goes through the meeting servers (shared/lane.js),
     // sealed with keys of its own. The worker window gets what it needs for that up front.
     const lane = session.laneCodecs && session.laneCodecs.length && !session.channel.closed
-      ? { codecs: session.laneCodecs, ...laneKeys(session.channel), ...laneTopics(session.channel), brokers: this.transport.urls, now: this.laneNow, codec: this.laneCodec }
+      ? { codecs: session.laneCodecs, ...laneKeys(session.channel), ...laneTopics(session.channel), brokers: this.transport.urls, now: this.laneNow, race: this.laneRace, codec: this.laneCodec }
       : null;
     const displays = this.displays();
     const first = displays.find((d) => d.primary) || displays[0];

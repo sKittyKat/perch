@@ -11,8 +11,8 @@ the middle.
 
 ### On the PC you want to reach
 
-1. Download `Perch-Setup-1.1.9.exe` (installs for your Windows user) or
-   `Perch-Portable-1.1.9.exe` (runs without installing) from the
+1. Download `Perch-Setup-1.1.10.exe` (installs for your Windows user) or
+   `Perch-Portable-1.1.10.exe` (runs without installing) from the
    [latest release](https://github.com/sKittyKat/perch/releases/latest) and run it.
    If you built Perch yourself, both are in `dist/`.
    The files are not code-signed, so Windows shows "Windows protected your PC" the first
@@ -58,7 +58,7 @@ visitor can only send files to `Downloads\Perch`.
 
 ### From an Android phone
 
-Download `Perch-Android-1.1.9.apk` from the
+Download `Perch-Android-1.1.10.apk` from the
 [latest release](https://github.com/sKittyKat/perch/releases/latest) on the phone, or copy it
 there (USB cable, your cloud drive, a message to yourself), and open it. Android asks once whether the app you opened it with may install
 apps, and may add that it does not recognise the developer; allow both. It needs Android 8 or
@@ -272,9 +272,10 @@ enter its address, user and password under **Your own relay server** in the same
   started with "Run as administrator".
 - **The desk side is Windows only.** The Android app connects to a desk; it cannot be one.
 - **Up to four visitors** can be connected to one desk at a time.
-- **Both sides need version 1.1.9 or newer** for the sweep, for the start through the meeting
-  servers and for moving up to the direct path. An older desk or visitor still connects
-  wherever it did before.
+- **Both sides need version 1.1.10 or newer** for the sweep, for the start through the meeting
+  servers and for moving up to the direct path. (In 1.1.9 a direct path that opened while the
+  session was still starting took the picture but left pointer, keys and files behind.) An
+  older desk or visitor still connects wherever it did before.
 - **The sweep covers a visitor on a port-hiding network.** A desk that sits on such a network
   itself (a PC tethered to a phone, for example) is reached through the meeting servers.
 - **Through the meeting servers the picture is slower** (up to eight pictures a second, about

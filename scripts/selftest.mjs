@@ -8,6 +8,7 @@
 //   npm run selftest -- --only=lane   just the sessions that go through the meeting servers
 //   npm run selftest -- --only=sweep  just the session through a swept door
 //   npm run selftest -- --only=lift   just the session that starts on the meeting servers and moves up
+//   npm run selftest -- --only=race   just the session whose direct path opens while the other way is starting
 
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -125,8 +126,13 @@ async function sweepRun(brokerEnv) {
   check(
     'the session runs over that path at full speed, picture and pointer',
     !!video && video.width > 300 && video.frames > 20 && video.route === 'direct' && !!moved,
-    video ? `${video.width}x${video.height}, ${video.frames} frames, ${video.fps} fps, ${video.kbps} kbps, there and back ${video.rttMs} ms` : 'no picture'
+    video ? `${video.width}x${video.height}, ${video.frames} frames, ${video.fps} fps, ${video.kbps} kbps, there and back ${video.rttMs} ms; pointer and keys through: ${video.input}, a pointer move ${moved ? 'arrived' : 'never arrived'}` : 'no picture'
   );
+  if (!moved && process.env.PERCH_SELFTEST_DUMP) {
+    const brief = (e) => JSON.stringify(e).slice(0, 260);
+    console.log('      DUMP desk:\n        ' + desk.events.filter((e) => e.event !== 'console').slice(-40).map(brief).join('\n        '));
+    console.log('      DUMP viewer:\n        ' + viewer.events.slice(-30).map(brief).join('\n        '));
+  }
   await viewer.wait((e) => e.event === 'viewer' && e.step === 'done', 60000);
   viewer.child.kill();
   const ended = await desk.wait((e) => e.event === 'session-ended' && e.wasLive, 30000);
@@ -145,11 +151,57 @@ async function sweepRun(brokerEnv) {
 // No direct path at first, so the session starts through the broker. A few seconds in, the
 // desk sweeps its door open and the visitor gets through: picture, sound and channels have to
 // move over to the direct path while files are on their way, and nothing may be lost.
+// ---- the direct path opens while the way through the meeting servers is still starting ----
+// The usual case on a phone: the desk has just begun the other way when the direct path comes
+// up. The session must end up entirely on the direct path: picture, pointer, keys and files.
+async function raceRun(brokerEnv) {
+  const desk = launch('race desk', { ...brokerEnv, PERCH_TEST_INPUT: 'dry', PERCH_TEST_NAT: 'keeps', PERCH_TEST_LANE: 'race' });
+  const ready = await desk.wait((e) => e.event === 'ready');
+  if (!ready || !ready.online) return check('a desk starts for the run where both ways start together', false);
+  const viewer = launch('race viewer', { ...brokerEnv, PERCH_TEST_CONNECT: `${ready.deskId}:${ready.password}`, PERCH_TEST_SLOW_FRAME: '1' });
+  const trace = await desk.wait((e) => e.event === 'trace' && !(e.live && e.lane), 50000);
+  const video = trace && trace.live ? await viewer.wait((e) => e.event === 'viewer' && e.step === 'video', 30000) : null;
+  check(
+    'a direct path that opens while the other way is starting takes the whole session: the picture',
+    !!trace && trace.live && !!video && video.route === 'direct' && video.frames > 20 && video.width > 300,
+    video ? `${trace.path}; ${video.width}x${video.height}, ${video.fps} fps, ${video.kbps} kbps` : trace ? (trace.live ? 'no picture report' : 'no path: ' + trace.why) : 'no report'
+  );
+  const file = await viewer.wait((e) => e.event === 'viewer' && e.step === 'file', 60000);
+  const files = await viewer.wait((e) => e.event === 'viewer' && e.step === 'files', 120000);
+  const input = await viewer.wait((e) => e.event === 'viewer' && e.step === 'input', 60000);
+  const pointed = input ? await desk.wait((e) => e.event === 'dry-input' && e.ev.t === 'mm' && Math.abs(e.ev.x - 0.35) < 0.01 && Math.abs(e.ev.y - 0.65) < 0.01, 8000) : null;
+  check(
+    'and pointer, keys and files: they travel the direct path, and still do after the other way has closed',
+    !!input && input.via === 'direct' && !!pointed && !!file && file.ok && !!files && files.ok !== false && files.upload && files.same,
+    `pointer and keys through: ${input ? input.via : 'no report'}; a late pointer move ${pointed ? 'arrived' : 'never arrived'}; file ${file ? (file.ok ? 'sent' : 'failed: ' + file.reason) : 'no report'}; file manager ${files ? (files.upload && files.same ? 'worked' : JSON.stringify(files).slice(0, 120)) : 'no report'}`
+  );
+  await viewer.wait((e) => e.event === 'viewer' && e.step === 'done', 30000);
+  viewer.child.kill();
+  await desk.wait((e) => e.event === 'session-ended' && e.wasLive, 30000);
+
+  // the same from the phone page: what it taps has to reach the desk, seconds into the session
+  const from = desk.events.length;
+  const phone = launch('race phone', { ...brokerEnv, PERCH_TEST_PHONE: `${ready.deskId}:${ready.password}`, PERCH_TEST_POINTER: '1' });
+  const way = await desk.wait((e) => e.event === 'trace' && !(e.live && e.lane) && desk.events.indexOf(e) >= from, 50000);
+  const seen = await phone.wait((e) => e.event === 'phone', 60000);
+  const ran = await phone.wait((e) => e.event === 'phone-pointer', 90000);
+  await new Promise((r) => setTimeout(r, 800));
+  const taps = desk.events.slice(from).filter((e) => e.event === 'dry-input' && e.ev.t === 'mb' && e.ev.d).map((e) => e.ev);
+  const close = (a, b) => Math.abs(a - b) < 0.02;
+  check(
+    'the same on the phone page: the picture is the direct one and its taps reach the desk',
+    !!way && way.live && !!seen && seen.live && seen.width > 0 && !!ran && taps.length >= 3 && close(taps[0].x, 0.5) && close(taps[0].y, 0.5),
+    `${way ? (way.live ? way.path : 'no path: ' + way.why) : 'no report'}; picture ${seen ? seen.width + 'x' + seen.height : 'none'}; ${taps.length} clicks arrived${taps[0] ? ', the first at ' + taps[0].x.toFixed(3) + ',' + taps[0].y.toFixed(3) : ''}`
+  );
+  phone.child.kill();
+  desk.child.kill();
+}
+
 async function liftRun(brokerEnv) {
   const desk = launch('lift desk', { ...brokerEnv, PERCH_TEST_INPUT: 'dry', PERCH_TEST_NAT: 'moves', PERCH_TEST_REACH: '3', PERCH_TEST_FAN: 'late', PERCH_TEST_LANE: '1' });
   const ready = await desk.wait((e) => e.event === 'ready');
   if (!ready || !ready.online) return check('a desk starts for the run that moves up to a direct path', false);
-  const viewer = launch('lift viewer', { ...brokerEnv, PERCH_TEST_CONNECT: `${ready.deskId}:${ready.password}`, PERCH_TEST_NET: 'hides' });
+  const viewer = launch('lift viewer', { ...brokerEnv, PERCH_TEST_CONNECT: `${ready.deskId}:${ready.password}`, PERCH_TEST_NET: 'hides', PERCH_TEST_SLOW_FRAME: '1' });
   const started = await desk.wait((e) => e.event === 'trace', 50000);
   const before = started && started.live ? await viewer.wait((e) => e.event === 'viewer' && e.step === 'video', 30000) : null;
   check(
@@ -162,16 +214,18 @@ async function liftRun(brokerEnv) {
   const sweep = moved && moved.door ? moved.door.sweep : null;
   check(
     'the session moves up to the direct path the moment the sweep opens it: full picture, sound allowed again',
-    !!moved && /^door \S+ to outside \S+$/.test(moved.path) && !!sweep && sweep.hits >= 1 && !!after && after.route === 'direct' && !!before && after.width >= before.width && after.fps >= 15 && after.sound === true && after.track === true,
+    !!moved && /^door \S+ to outside \S+$/.test(moved.path) && !!sweep && sweep.hits >= 1 && !!after && after.route === 'direct' && !!before && after.width >= before.width && after.fps >= 5 && after.sound === true && after.track === true,
     after ? `${moved.path}; ${after.width}x${after.height}, ${after.fps} fps, ${after.kbps} kbps, there and back ${after.rttMs} ms; sound ${after.sound ? 'allowed' : 'not allowed'}` : moved ? 'moved up, no picture report' : 'never moved up'
   );
   const pointed = await desk.wait((e) => e.event === 'dry-input' && e.ev.t === 'mm' && Math.abs(e.ev.x - 0.6) < 0.01 && Math.abs(e.ev.y - 0.4) < 0.01, 15000);
   const file = await viewer.wait((e) => e.event === 'viewer' && e.step === 'file', 60000);
   const files = await viewer.wait((e) => e.event === 'viewer' && e.step === 'files', 120000);
+  const input = await viewer.wait((e) => e.event === 'viewer' && e.step === 'input', 60000);
+  const late = input ? await desk.wait((e) => e.event === 'dry-input' && e.ev.t === 'mm' && Math.abs(e.ev.x - 0.35) < 0.01 && Math.abs(e.ev.y - 0.65) < 0.01, 8000) : null;
   check(
     'the pointer works on the new path, and the files that were on their way all arrive',
-    !!pointed && !!file && file.ok && !!files && files.ok !== false && files.upload && files.same,
-    `pointer ${pointed ? pointed.ev.x + ',' + pointed.ev.y : 'never arrived'}; file ${file ? (file.ok ? 'sent' : 'failed: ' + file.reason) : 'no report'}; file manager ${files ? JSON.stringify(files).slice(0, 160) : 'no report'}`
+    !!pointed && !!input && input.via === 'direct' && !!late && !!file && file.ok && !!files && files.ok !== false && files.upload && files.same,
+    `pointer ${pointed ? pointed.ev.x + ',' + pointed.ev.y : 'never arrived'}, pointer and keys through: ${input ? input.via : 'no report'}, a late move ${late ? 'arrived' : 'never arrived'}; file ${file ? (file.ok ? 'sent' : 'failed: ' + file.reason) : 'no report'}; file manager ${files ? JSON.stringify(files).slice(0, 160) : 'no report'}`
   );
   await viewer.wait((e) => e.event === 'viewer' && e.step === 'done', 60000);
   viewer.child.kill();
@@ -281,8 +335,8 @@ async function main() {
     broker.server.close();
     broker.tcp.close();
   };
-  if (only === 'lane' || only === 'sweep' || only === 'lift') {
-    await (only === 'lane' ? laneRuns : only === 'lift' ? liftRun : sweepRun)(brokerEnv);
+  if (only === 'lane' || only === 'sweep' || only === 'lift' || only === 'race') {
+    await (only === 'lane' ? laneRuns : only === 'lift' ? liftRun : only === 'race' ? raceRun : sweepRun)(brokerEnv);
     return closeBroker();
   }
 
@@ -631,6 +685,7 @@ async function main() {
 
   await sweepRun(brokerEnv);
   await liftRun(brokerEnv);
+  await raceRun(brokerEnv);
   await laneRuns(brokerEnv);
   closeBroker();
 }

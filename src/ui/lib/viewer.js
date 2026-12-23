@@ -68,8 +68,9 @@ export class Viewer extends Emitter {
   // fan: { open({ ip, port, token, n, inner }), close() } where the app shell can write to a
   //      desk's door from many ports at once (main/fan.js, the phone's Fan.java). That gets a
   //      device whose network hides its port a direct path all the same.
-  constructor({ transport, video, name, platform, addresses, nearby, natKind, fan, testDetour, relayOnly }) {
+  constructor({ transport, video, name, platform, addresses, nearby, natKind, fan, testDetour, relayOnly, slowFrame }) {
     super();
+    this.slowFrame = !!slowFrame; // self-test: the first-frame probe takes its whole time, as on some phones
     this.transport = transport;
     this.video = video;
     this.name = name;
@@ -102,6 +103,10 @@ export class Viewer extends Emitter {
     this.askedLane = false;
     this.ctl = null;
     this.ptr = null;
+    // the channels by the way they belong to: the connection's own, and the same names on the
+    // way through the meeting servers. ctl, ptr and fs are whichever set the session is on.
+    this.own = {};
+    this.onLane = {};
     this.channel = null;
     this.abort = null;
     this.timers = [];
@@ -134,6 +139,8 @@ export class Viewer extends Emitter {
       .catch(() => null);
     this.via = 'direct';
     this.deskLane = this.askedLane = false;
+    this.own = {};
+    this.onLane = {};
 
     let link;
     try {
@@ -278,16 +285,22 @@ export class Viewer extends Emitter {
   }
 
   // A channel the desk opened, on the peer connection or on the lane.
-  _adopt(ch) {
-    if (ch.label === 'ctl') {
-      this.ctl = ch;
-      ch.onmessage = (ev) => this._onControl(ev.data);
-    } else if (ch.label === 'ptr') {
-      this.ptr = ch;
-    } else if (ch.label === 'fs') {
-      this.fs = ch;
-      ch.onmessage = (ev) => this._onFiles(ev.data);
-    }
+  _adopt(ch, lane = null) {
+    if (ch.label !== 'ctl' && ch.label !== 'ptr' && ch.label !== 'fs') return;
+    if (ch.label === 'ctl') ch.onmessage = (ev) => this._onControl(ev.data);
+    else if (ch.label === 'fs') ch.onmessage = (ev) => this._onFiles(ev.data);
+    (lane ? this.onLane : this.own)[ch.label] = ch;
+    this._pick();
+  }
+
+  // Pointer, keys and file requests travel the way the session is on: the lane's channels while
+  // it runs through the meeting servers, the connection's own otherwise. Both sets can open at
+  // nearly the same moment, and which one opened last must not decide it.
+  _pick() {
+    const set = this.lane ? this.onLane : this.own;
+    this.ctl = set.ctl || null;
+    this.ptr = set.ptr || null;
+    this.fs = set.fs || null;
   }
 
   _show(stream) {
@@ -345,8 +358,10 @@ export class Viewer extends Emitter {
     this.video.srcObject = null;
     this.via = 'lane';
     const lane = (this.lane = new Lane({ transport: this.transport, ...laneTopics(channel), ...laneKeys(channel) }));
+    this.onLane = {};
+    this._pick();
     this.screen = new ScreenReceiver({ lane, video: this.video });
-    lane.on('channel', (ch) => this.lane === lane && this._adopt(ch));
+    lane.on('channel', (ch) => this.lane === lane && this._adopt(ch, lane));
     lane.on('open', () => {
       if (this.lane !== lane || this.state !== 'connecting') return;
       this.state = 'live';
@@ -380,6 +395,8 @@ export class Viewer extends Emitter {
       const screen = this.screen;
       const first = this.state === 'connecting'; // the direct path won before the other way had started
       this.lane = this.screen = null;
+      this.onLane = {};
+      this._pick(); // pointer, keys and file requests go over the connection's own channels from here on
       this.via = 'direct';
       this.last = null;
       if (stream) this._show(stream);
@@ -399,7 +416,9 @@ export class Viewer extends Emitter {
       if (first) this.emit('phase', 'live');
       else this.emit('lifted');
     };
-    firstFrame(stream).then(go, go);
+    // with nothing on the screen yet there is no picture to keep up: the session is direct at once
+    if (this.state === 'connecting') return go();
+    firstFrame(pc, stream, this.slowFrame).then(go, go);
   }
 
   // The lane the session has left is closed: no file is on its way through it any more.
@@ -465,6 +484,13 @@ export class Viewer extends Emitter {
     if (this.state !== 'live') return;
     const ch = fast && this.ptr && this.ptr.readyState === 'open' ? this.ptr : this.ctl;
     if (ch && ch.readyState === 'open') ch.send(JSON.stringify(ev));
+  }
+
+  // Which way pointer and keys travel now: 'direct', 'meeting servers' or 'none'.
+  inputVia() {
+    const ch = this.ptr || this.ctl;
+    if (!ch || ch.readyState !== 'open') return 'none';
+    return typeof RTCDataChannel !== 'undefined' && ch instanceof RTCDataChannel ? 'direct' : 'meeting servers';
   }
 
   _input(ev, fast) {
@@ -836,6 +862,8 @@ export class Viewer extends Emitter {
     this.lifting = false;
     if (this.channel && !this.channel.closed) this.channel.close();
     this.channel = this.ctl = this.ptr = this.fs = null;
+    this.own = {};
+    this.onLane = {};
     this.video.srcObject = null;
     this.state = 'idle';
   }
@@ -866,22 +894,41 @@ export class Viewer extends Emitter {
 }
 
 // Resolves when a stream's picture has its first frame, or after a moment if it never says.
-function firstFrame(stream) {
+function firstFrame(pc, stream, slow) {
   return new Promise((resolve) => {
     if (!stream || !stream.getVideoTracks().length) return resolve();
     const probe = document.createElement('video');
     probe.muted = true;
     probe.playsInline = true;
+    let over = false;
     const done = () => {
+      if (over) return;
+      over = true;
       clearTimeout(timer);
+      clearInterval(poll);
       probe.onloadeddata = null;
       probe.srcObject = null;
       resolve();
     };
     const timer = setTimeout(done, 1500);
-    probe.onloadeddata = done;
+    if (!slow) probe.onloadeddata = done;
     probe.srcObject = stream;
     probe.play().catch(() => {});
+    // an element that is not on the page does not play on every device: the connection itself
+    // also says when frames have come, decoded or, where nothing decodes them yet, received
+    let arrivedAt = 0;
+    const poll = slow
+      ? 0
+      : setInterval(async () => {
+          const stats = await pc.getStats().catch(() => null);
+          if (over || !stats) return;
+          stats.forEach((r) => {
+            if (r.type !== 'inbound-rtp' || r.kind !== 'video') return;
+            if (r.framesDecoded > 0) done();
+            else if (r.framesReceived > 0 && !arrivedAt) arrivedAt = performance.now();
+          });
+          if (arrivedAt && performance.now() - arrivedAt > 300) done();
+        }, 80);
   });
 }
 
