@@ -3,7 +3,7 @@
 A simple to-do list of everything this project needs, kept up to date as the work goes.
 Statuses: Not Started, In Progress, Completed. The completion time is recorded when a task is marked done.
 
-Updated 2026-12-23 19:45 · 57 completed · 1 in progress · 1 not started
+Updated 2026-12-23 19:46 · 58 completed · 0 in progress · 1 not started
 
 ## To do
 
@@ -102,4 +102,4 @@ Updated 2026-12-23 19:45 · 57 completed · 1 in progress · 1 not started
 | 56 | Install 1.1.9 on the desk PC (over 1.1.6) | Completed | 2026-12-23 18:22 |
 | 57 | Publish 1.1.9 on GitHub (push and release) | Completed | 2026-12-23 18:35 |
 | 58 | Fix 1.1.9: pointer, keys and files stayed on the meeting servers when the direct path opened during the start (1.1.10) | Completed | 2026-12-23 19:44 |
-| 59 | Publish 1.1.10 on GitHub (push and release) | In Progress |  |
+| 59 | Publish 1.1.10 on GitHub (push and release) | Completed | 2026-12-23 19:46 |
