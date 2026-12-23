@@ -3,7 +3,7 @@
 A simple to-do list of everything this project needs, kept up to date as the work goes.
 Statuses: Not Started, In Progress, Completed. The completion time is recorded when a task is marked done.
 
-Updated 2026-12-23 18:33 · 55 completed · 1 in progress · 1 not started
+Updated 2026-12-23 18:35 · 56 completed · 0 in progress · 1 not started
 
 ## To do
 
@@ -100,4 +100,4 @@ Updated 2026-12-23 18:33 · 55 completed · 1 in progress · 1 not started
 | 54 | Start through the meeting servers at once, keep trying direct, move the running session up when a path opens (1.1.9) | Completed | 2026-12-23 08:20 |
 | 55 | Fix: the meeting-server transport stopped listening when any listener was removed | Completed | 2026-12-23 08:20 |
 | 56 | Install 1.1.9 on the desk PC (over 1.1.6) | Completed | 2026-12-23 18:22 |
-| 57 | Publish 1.1.9 on GitHub (push and release) | In Progress |  |
+| 57 | Publish 1.1.9 on GitHub (push and release) | Completed | 2026-12-23 18:35 |
